@@ -1380,8 +1380,12 @@ internal fun OpenClawSidebar(
         newGroupForSessionTarget = null
         if (!target.matchesGateway(viewModel.activeGatewayStableId.value)) return@SessionTextDialog
         scope.launch {
-          viewModel.addChatSessionGroup(value, expectedGatewayStableId = target.gatewayStableId)
-          viewModel.patchChatSession(key = target.key, ownerAgentId = target.ownerAgentId, category = value.trim())
+          viewModel.addChatSessionGroupAndAssign(
+            name = value,
+            sessionKey = target.key,
+            ownerAgentId = target.ownerAgentId,
+            expectedGatewayStableId = target.gatewayStableId,
+          )
         }
       },
     )

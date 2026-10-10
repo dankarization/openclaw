@@ -1303,9 +1303,12 @@ class ChatController internal constructor(
     archived: Boolean? = null,
     unread: Boolean? = null,
     unreadExpectation: ChatSessionUnreadExpectation? = null,
+    expectedGatewayId: String? = null,
   ): Boolean {
     val sessionKey = key.trim().takeIf { it.isNotEmpty() } ?: return false
     val requestCacheScope = currentCacheScope()
+    val expectedGateway = expectedGatewayId?.trim()?.takeIf { it.isNotEmpty() }
+    if (expectedGateway != null && requestCacheScope?.gatewayId != expectedGateway) return false
     val capturedOwnerAgentId =
       resolveAgentIdFromMainSessionKey(sessionKey)
         ?: ownerAgentId?.trim()?.takeIf { it.isNotEmpty() }
@@ -1510,8 +1513,8 @@ class ChatController internal constructor(
     method: String,
     params: JsonObject,
     reportError: Boolean,
-  ): SessionGroupCatalogSnapshot? =
-    try {
+  ): SessionGroupCatalogSnapshot? {
+    return try {
       if (!lease.isCurrent()) return null
       parseSessionGroupCatalog(lease.request(method, params.toString()))
     } catch (err: CancellationException) {
@@ -1520,6 +1523,7 @@ class ChatController internal constructor(
       if (reportError && lease.isCurrent()) updateErrorText(err.message)
       null
     }
+  }
 
   private suspend fun patchSessionGroupMembers(
     group: String,

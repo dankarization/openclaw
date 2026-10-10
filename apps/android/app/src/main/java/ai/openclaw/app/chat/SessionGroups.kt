@@ -61,10 +61,16 @@ internal fun decideSessionGroupMigration(
   alreadyMigrated: Boolean,
   canPut: Boolean,
 ): SessionGroupMigrationDecision {
-  val listedCount = listedNames.count { it.isNotBlank() }
-  val legacyCount = legacyNames.count { it.isNotBlank() }
+  val listed = listedNames.map { it.trim() }.filter { it.isNotEmpty() }
+  val legacy = legacyNames.map { it.trim() }.filter { it.isNotEmpty() }
+  val listedCount = listed.size
+  val legacyCount = legacy.size
   val putLegacy = canPut && !alreadyMigrated && listedCount == 0 && legacyCount > 0
-  val consumeLegacy = canPut && legacyCount > 0 && (putLegacy || listedCount > 0)
+  // Only drop device-local folders once every legacy name is accounted for
+  // (imported into an empty catalog, or already present on the live gateway).
+  // A partial live catalog must not erase unmatched local names.
+  val unmatchedLegacy = legacy.filter { name -> listed.none { it == name } }
+  val consumeLegacy = canPut && legacyCount > 0 && (putLegacy || unmatchedLegacy.isEmpty())
   val markMigrated = alreadyMigrated || listedCount > 0 || legacyCount == 0 || putLegacy
   return SessionGroupMigrationDecision(
     putLegacy = putLegacy,

@@ -1763,11 +1763,22 @@ class MainViewModel private constructor(
       val lease = chat.captureSessionCatalogLease(gatewayId) ?: return@withLock
       val listed = chat.listSessionGroups(lease) ?: return@withLock
       if (!ownsSessionGroupLease(lease, gatewayId)) return@withLock
+      // Write from the freshly listed catalog so another client's empty folder is
+      // not dropped, and keep provider tokens already present in gateway order
+      // even when the local UI has not painted them yet.
+      val freshGroups = listed.groups.map { it.name }
+      val retainedCatalogIds =
+        (
+          catalogIds +
+            listed.sectionOrder.mapNotNull { token ->
+              token.trim().removePrefix("catalog:").takeIf { token.trim().startsWith("catalog:") && it.isNotEmpty() }
+            }
+        ).distinct()
       val normalized =
         normalizeSidebarSectionOrder(
           stored = listed.sectionOrder,
-          knownGroups = knownGroups,
-          catalogIds = catalogIds,
+          knownGroups = freshGroups.ifEmpty { knownGroups },
+          catalogIds = retainedCatalogIds,
         )
       val next =
         moveSidebarSectionByDirection(
@@ -1804,7 +1815,10 @@ class MainViewModel private constructor(
     pinned: Boolean? = null,
     archived: Boolean? = null,
     unread: Boolean? = null,
+    expectedGatewayStableId: String? = null,
   ) {
+    val gatewayId = expectedGatewayStableId?.trim()?.takeIf { it.isNotEmpty() }
+    if (gatewayId != null && activeGatewayStableId.value != gatewayId) return
     ensureRuntime().chat.patchSession(
       key = key,
       ownerAgentId = ownerAgentId,
@@ -1820,6 +1834,7 @@ class MainViewModel private constructor(
       pinned = pinned,
       archived = archived,
       unread = unread,
+      expectedGatewayId = gatewayId,
     )
   }
 
@@ -1851,17 +1866,17 @@ class MainViewModel private constructor(
   suspend fun addChatSessionGroup(
     name: String,
     expectedGatewayStableId: String? = null,
-  ) {
+  ): Boolean {
     val trimmed = name.trim()
-    if (trimmed.isEmpty()) return
-    val gatewayId = (expectedGatewayStableId ?: activeGatewayStableId.value)?.trim()?.takeIf { it.isNotEmpty() } ?: return
-    if (activeGatewayStableId.value != gatewayId) return
-    sessionGroupsMutex.withLock {
-      if (activeGatewayStableId.value != gatewayId) return@withLock
+    if (trimmed.isEmpty()) return false
+    val gatewayId = (expectedGatewayStableId ?: activeGatewayStableId.value)?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    if (activeGatewayStableId.value != gatewayId) return false
+    return sessionGroupsMutex.withLock {
+      if (activeGatewayStableId.value != gatewayId) return@withLock false
       val chat = ensureRuntime().chat
-      val lease = chat.captureSessionCatalogLease(gatewayId) ?: return@withLock
-      val listed = chat.listSessionGroups(lease) ?: return@withLock
-      if (!ownsSessionGroupLease(lease, gatewayId)) return@withLock
+      val lease = chat.captureSessionCatalogLease(gatewayId) ?: return@withLock false
+      val listed = chat.listSessionGroups(lease) ?: return@withLock false
+      if (!ownsSessionGroupLease(lease, gatewayId)) return@withLock false
       val authoritative = listed.groups.map { it.name }
       if (authoritative.any { it == trimmed }) {
         publishSessionGroupCatalog(
@@ -1872,7 +1887,7 @@ class MainViewModel private constructor(
           markMigrated = true,
           consumeLegacy = false,
         )
-        return@withLock
+        return@withLock ownsSessionGroupLease(lease, gatewayId)
       }
       val includeLegacy =
         authoritative.isEmpty() &&
@@ -1887,8 +1902,8 @@ class MainViewModel private constructor(
       val next = unionSessionGroupNames(base, listOf(trimmed))
       val updated = chat.putSessionGroups(next, lease)
       if (updated == null) {
-        val retry = chat.listSessionGroups(lease) ?: return@withLock
-        if (!ownsSessionGroupLease(lease, gatewayId)) return@withLock
+        val retry = chat.listSessionGroups(lease) ?: return@withLock false
+        if (!ownsSessionGroupLease(lease, gatewayId)) return@withLock false
         publishSessionGroupCatalog(
           lease,
           gatewayId,
@@ -1897,9 +1912,10 @@ class MainViewModel private constructor(
           markMigrated = false,
           consumeLegacy = false,
         )
-        return@withLock
+        // Put failed; do not claim success for a follow-on membership patch.
+        return@withLock false
       }
-      if (!ownsSessionGroupLease(lease, gatewayId)) return@withLock
+      if (!ownsSessionGroupLease(lease, gatewayId)) return@withLock false
       publishSessionGroupCatalog(
         lease,
         gatewayId,
@@ -1908,7 +1924,31 @@ class MainViewModel private constructor(
         markMigrated = true,
         consumeLegacy = includeLegacy,
       )
+      ownsSessionGroupLease(lease, gatewayId)
     }
+  }
+
+  /**
+   * Creates a folder and assigns [sessionKey] under one originating gateway.
+   * Stops if creation fails or the active gateway no longer matches the lease owner.
+   */
+  suspend fun addChatSessionGroupAndAssign(
+    name: String,
+    sessionKey: String,
+    ownerAgentId: String?,
+    expectedGatewayStableId: String,
+  ): Boolean {
+    val gatewayId = expectedGatewayStableId.trim().takeIf { it.isNotEmpty() } ?: return false
+    val created = addChatSessionGroup(name, expectedGatewayStableId = gatewayId)
+    if (!created) return false
+    if (activeGatewayStableId.value != gatewayId) return false
+    patchChatSession(
+      key = sessionKey,
+      ownerAgentId = ownerAgentId,
+      category = name.trim(),
+      expectedGatewayStableId = gatewayId,
+    )
+    return activeGatewayStableId.value == gatewayId
   }
 
   suspend fun renameChatSessionGroup(

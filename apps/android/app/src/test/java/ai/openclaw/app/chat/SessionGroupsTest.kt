@@ -58,7 +58,17 @@ class SessionGroupsTest {
         canPut = true,
       )
     assertEquals(false, nonempty.putLegacy)
-    assertEquals(true, nonempty.consumeLegacy)
+    assertEquals(false, nonempty.consumeLegacy)
+
+    val covered =
+      decideSessionGroupMigration(
+        listedNames = listOf("Work", "Folder"),
+        legacyNames = listOf("Folder"),
+        alreadyMigrated = false,
+        canPut = true,
+      )
+    assertEquals(false, covered.putLegacy)
+    assertEquals(true, covered.consumeLegacy)
     assertEquals(listOf("Work", "Extra"), unionSessionGroupNames(listOf("Work"), listOf("Extra", "Work")))
   }
 

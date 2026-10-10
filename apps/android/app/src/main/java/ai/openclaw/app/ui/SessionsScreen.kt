@@ -128,6 +128,7 @@ internal fun SessionsScreen(
     rememberSaveable(stateSaver = SessionGroupActionTargetSaver) { mutableStateOf<SessionGroupActionTarget?>(null) }
   }
   var newGroupDialogVisible by rememberSaveable { mutableStateOf(false) }
+  var pendingNewGroupGatewayId by rememberSaveable { mutableStateOf<String?>(null) }
   val searchState =
     rememberSessionBrowserSearchState(
       viewModel = viewModel,
@@ -165,6 +166,10 @@ internal fun SessionsScreen(
     deleteSessionTarget = deleteSessionTarget?.takeIf { it.matchesGateway(activeGatewayStableId) }
     renameGroupTarget = renameGroupTarget?.takeIf { it.gatewayStableId == activeGatewayStableId }
     deleteGroupTarget = deleteGroupTarget?.takeIf { it.gatewayStableId == activeGatewayStableId }
+    if (pendingNewGroupGatewayId != null && pendingNewGroupGatewayId != activeGatewayStableId) {
+      newGroupDialogVisible = false
+      pendingNewGroupGatewayId = null
+    }
   }
 
   LaunchedEffect(isConnected, filter) {
@@ -357,7 +362,10 @@ internal fun SessionsScreen(
                 SessionGroupHeader(
                   title = title,
                   onRename = { renameGroupTarget = SessionGroupActionTarget(activeGatewayStableId, title) },
-                  onNewGroup = { newGroupDialogVisible = true },
+                  onNewGroup = {
+                    pendingNewGroupGatewayId = activeGatewayStableId
+                    newGroupDialogVisible = true
+                  },
                   onDelete = { deleteGroupTarget = SessionGroupActionTarget(activeGatewayStableId, title) },
                 )
               } else {
@@ -526,8 +534,12 @@ internal fun SessionsScreen(
         groupSessionTarget = null
         if (!session.matchesGateway(activeGatewayStableId)) return@SessionTextDialog
         coroutineScope.launch {
-          viewModel.addChatSessionGroup(value, expectedGatewayStableId = session.gatewayStableId)
-          viewModel.patchChatSession(key = session.key, ownerAgentId = session.ownerAgentId, category = value.trim())
+          viewModel.addChatSessionGroupAndAssign(
+            name = value,
+            sessionKey = session.key,
+            ownerAgentId = session.ownerAgentId,
+            expectedGatewayStableId = session.gatewayStableId,
+          )
         }
       },
     )
@@ -555,16 +567,24 @@ internal fun SessionsScreen(
   }
 
   if (newGroupDialogVisible) {
+    val ownerGatewayId = pendingNewGroupGatewayId
     SessionTextDialog(
       title = nativeString("New group"),
-      stateKey = "group-new",
+      stateKey = "group-new:${ownerGatewayId.orEmpty()}",
       initialValue = "",
       confirmLabel = nativeString("Create"),
       allowEmpty = false,
-      onDismiss = { newGroupDialogVisible = false },
+      onDismiss = {
+        newGroupDialogVisible = false
+        pendingNewGroupGatewayId = null
+      },
       onConfirm = { value ->
         newGroupDialogVisible = false
-        coroutineScope.launch { viewModel.addChatSessionGroup(value) }
+        pendingNewGroupGatewayId = null
+        if (ownerGatewayId == null || ownerGatewayId != viewModel.activeGatewayStableId.value) return@SessionTextDialog
+        coroutineScope.launch {
+          viewModel.addChatSessionGroup(value, expectedGatewayStableId = ownerGatewayId)
+        }
       },
     )
   }
