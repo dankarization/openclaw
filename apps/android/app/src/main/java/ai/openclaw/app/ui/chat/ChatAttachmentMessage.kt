@@ -59,3 +59,18 @@ private fun splitTranscriptText(text: String): Pair<String, String?> {
   if (transcript.isEmpty()) return text to null
   return body to transcript
 }
+
+/**
+ * Adaptive collapse threshold for long user text and transcripts. A bubble collapses only when
+ * its full text would take more than [VIEWPORT_FRACTION] of the chat list's visible height.
+ */
+internal object ChatAdaptiveCollapsePolicy {
+  const val VIEWPORT_FRACTION = 0.6f
+
+  fun maxExpandedHeightPx(viewportHeightPx: Int): Int = (viewportHeightPx * VIEWPORT_FRACTION).toInt()
+
+  fun shouldCollapse(
+    contentHeightPx: Int,
+    viewportHeightPx: Int,
+  ): Boolean = viewportHeightPx > 0 && contentHeightPx > maxExpandedHeightPx(viewportHeightPx)
+}

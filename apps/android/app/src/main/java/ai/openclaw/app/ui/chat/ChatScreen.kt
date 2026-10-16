@@ -239,6 +239,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -317,14 +318,42 @@ internal object ChatUserMessageDisclosurePolicy {
   }
 }
 
+/**
+ * User text always goes through the disclosure renderer; whether it collapses is decided at
+ * layout time by [ChatAdaptiveCollapsePolicy] against the chat list's viewport.
+ */
 internal fun shouldUseUserMessageDisclosure(
   isUser: Boolean,
   content: List<ChatMessageContent>,
-): Boolean =
-  isUser &&
-    content.isNotEmpty() &&
-    content.all { it.type == "text" } &&
-    ChatUserMessageDisclosurePolicy.collapsedPreview(chatMessagePlainText(content)) != null
+): Boolean = isUser && content.any { it.type == "text" && !it.text.isNullOrBlank() }
+
+/**
+ * Collapsed preview for [text], or null when it fits within
+ * [ChatAdaptiveCollapsePolicy.VIEWPORT_FRACTION] of [viewportHeightPx]. Without a real
+ * viewport or font metrics (no list owner, headless renderer) the fixed cap applies.
+ */
+@Composable
+internal fun rememberAdaptiveCollapsedPreview(
+  text: String,
+  textWidthPx: Int,
+  viewportHeightPx: Int,
+): String? {
+  val measurer = rememberTextMeasurer()
+  val style = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal)
+  return remember(text, textWidthPx, viewportHeightPx, style) {
+    if (viewportHeightPx <= 0 || viewportHeightPx == Int.MAX_VALUE || textWidthPx <= 0 || textWidthPx == Constraints.Infinity) {
+      return@remember ChatUserMessageDisclosurePolicy.collapsedPreview(text)
+    }
+    val layout = measurer.measure(text, style, constraints = Constraints(maxWidth = textWidthPx))
+    if (layout.size.height <= 0) return@remember ChatUserMessageDisclosurePolicy.collapsedPreview(text)
+    if (!ChatAdaptiveCollapsePolicy.shouldCollapse(layout.size.height, viewportHeightPx)) return@remember null
+    val maxHeight = ChatAdaptiveCollapsePolicy.maxExpandedHeightPx(viewportHeightPx)
+    val lastLine = (layout.getLineForVerticalPosition(maxHeight.toFloat()) - 1).coerceAtLeast(0)
+    var end = layout.getLineEnd(lastLine, visibleEnd = true).coerceIn(1, text.length)
+    if (end < text.length && text[end - 1].isHighSurrogate()) end -= 1
+    text.substring(0, end).trimEnd() + "…"
+  }
+}
 
 private class ChatBranchOpening(
   val session: ChatModelPickerSession,
@@ -2510,8 +2539,25 @@ private fun ChatUserMessageText(
   expanded: Boolean,
   onExpandedChange: (Boolean) -> Unit,
 ) {
-  val preview = ChatUserMessageDisclosurePolicy.collapsedPreview(plainText)
   val action = key(plainText) { rememberChatReaderAction() }
+  // Measure against the width this text actually gets and the chat list's own viewport.
+  BoxWithConstraints {
+    val preview = rememberAdaptiveCollapsedPreview(plainText, textWidthPx = constraints.maxWidth, viewportHeightPx = action.viewportHeight(Int.MAX_VALUE))
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      ChatUserMessageTextBody(textParts, plainText, expanded, onExpandedChange, preview, action)
+    }
+  }
+}
+
+@Composable
+private fun ChatUserMessageTextBody(
+  textParts: List<String>,
+  plainText: String,
+  expanded: Boolean,
+  onExpandedChange: (Boolean) -> Unit,
+  preview: String?,
+  action: ChatReaderAction,
+) {
   val requester = remember(action) { BringIntoViewRequester() }
   var pendingPlacement by remember(action) { mutableStateOf<CompletableDeferred<IntSize>?>(null) }
   if (preview != null && !expanded) {
@@ -4604,7 +4650,7 @@ private fun LiveTalkWaveform(
 }
 
 @Composable
-private fun AttachmentStrip(
+internal fun AttachmentStrip(
   attachments: List<PendingAttachment>,
   onRemoveAttachment: (String) -> Unit,
 ) {
@@ -4614,9 +4660,14 @@ private fun AttachmentStrip(
     Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       attachments.forEach { attachment ->
         if (attachment.mimeType.startsWith("image/")) {
-          Column(modifier = Modifier.width(minOf(160.dp, chipMaxWidth)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          // Same shape as the sent bubble: the photo itself, no separate file-name chip.
+          Box(modifier = Modifier.width(minOf(160.dp, chipMaxWidth))) {
             ChatBase64Image(base64 = attachment.base64, mimeType = attachment.mimeType, source = Base64ImageSource.Composer)
-            AttachmentChip(attachment = attachment, maxWidth = minOf(160.dp, chipMaxWidth), onRemove = { onRemoveAttachment(attachment.id) })
+            Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+              ChatRoundButton({ onRemoveAttachment(attachment.id) }, contentColor = ClawTheme.colors.text, background = ClawTheme.colors.canvas) {
+                Icon(imageVector = Icons.Default.Close, contentDescription = nativeString("Remove attachment"), modifier = Modifier.size(13.dp))
+              }
+            }
           }
         } else {
           AttachmentChip(attachment = attachment, maxWidth = chipMaxWidth, onRemove = { onRemoveAttachment(attachment.id) })
