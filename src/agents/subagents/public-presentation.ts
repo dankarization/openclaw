@@ -2,18 +2,25 @@ import type { SubagentCompletionMode } from "./spawn/subagent-system-prompt.js";
 
 /**
  * Core-owned fact: this child may produce requester-visible channel follow-up.
- * Quiet and collector runs are intentionally silent. Announce and thread-direct
- * runs are public. Missing facts fail closed.
+ * Quiet, collector, and parent-target (private requester turn) runs are silent.
+ * Announce and thread-direct runs are public.
+ * Missing facts fail closed.
  */
 export function resolveSubagentPublicPresentation(params: {
   completionMode?: SubagentCompletionMode;
+  completionTarget?: "parent";
   expectsCompletionMessage?: boolean;
 }): boolean {
-  if (params.completionMode === "quiet" || params.completionMode === "collector") {
+  const { completionMode } = params;
+  if (params.completionTarget === "parent") {
     return false;
   }
-  if (params.completionMode === "announce" || params.completionMode === "thread-direct") {
-    return true;
+  if (completionMode === "quiet" || completionMode === "collector") {
+    return false;
   }
-  return params.expectsCompletionMessage === true;
+  return (
+    completionMode === "announce" ||
+    completionMode === "thread-direct" ||
+    params.expectsCompletionMessage === true
+  );
 }

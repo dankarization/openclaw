@@ -71,6 +71,9 @@ describe("subagent spawn envelope", () => {
     }
     expect(envelope.acceptedNote).toContain("private requester turn");
     expect(envelope.acceptedNote).not.toContain("after your final answer");
+    // A private requester turn must not light up channel presentation (typing).
+    expect(envelope.publicPresentation).toBe(false);
+    expect(buildEnvelope().publicPresentation).toBe(true);
   });
 
   it.each([true])(

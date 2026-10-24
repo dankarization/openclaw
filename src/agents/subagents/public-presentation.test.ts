@@ -12,6 +12,12 @@ describe("resolveSubagentPublicPresentation", () => {
     expect(resolveSubagentPublicPresentation({ completionMode: "collector" })).toBe(false);
   });
 
+  it("keeps parent-target completions private", () => {
+    expect(
+      resolveSubagentPublicPresentation({ completionMode: "announce", completionTarget: "parent" }),
+    ).toBe(false);
+  });
+
   it("fail-closes when only a completion flag is available", () => {
     expect(resolveSubagentPublicPresentation({ expectsCompletionMessage: true })).toBe(true);
     expect(resolveSubagentPublicPresentation({ expectsCompletionMessage: false })).toBe(false);

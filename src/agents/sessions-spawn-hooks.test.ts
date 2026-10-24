@@ -390,6 +390,7 @@ describe("sessions_spawn subagent lifecycle hooks", () => {
           messageId: "message-789",
         },
         publicPresentation: true,
+        requesterAgentId: "main",
       },
       ctx,
     );

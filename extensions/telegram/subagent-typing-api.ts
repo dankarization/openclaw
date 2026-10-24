@@ -4,7 +4,6 @@ import { logTypingFailure } from "openclaw/plugin-sdk/channel-feedback";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { parseTelegramThreadId } from "./src/outbound-params.js";
 import { loadTelegramSendModule } from "./src/send-runtime.js";
-import { resolveTelegramSubagentTypingPresentation } from "./src/subagent-typing-policy.js";
 
 const loadTelegramSubagentTyping = createLazyRuntimeModule(
   () => import("./src/subagent-typing.js"),
@@ -39,13 +38,18 @@ export function registerTelegramSubagentTyping(api: OpenClawPluginApi): void {
     return controllerPromise;
   };
 
-  api.on("subagent_progress", (event, ctx) => {
-    const presentation = resolveTelegramSubagentTypingPresentation({
-      config: api.config,
-      requesterSessionKey: ctx?.requesterSessionKey,
-    });
-    void getController()
-      .then((controller) => controller.handle(event, presentation))
+  api.on("subagent_progress", (event) => {
+    // The policy resolver pulls agent/config runtime: keep it behind the same lazy boundary.
+    void Promise.all([loadTelegramSubagentTyping(), getController()])
+      .then(([{ resolveTelegramSubagentTypingPresentation }, controller]) =>
+        controller.handle(
+          event,
+          resolveTelegramSubagentTypingPresentation({
+            config: api.config,
+            requesterAgentId: event.phase === "started" ? event.requesterAgentId : undefined,
+          }),
+        ),
+      )
       .catch((err: unknown) => {
         api.logger.debug?.(`telegram subagent typing unavailable: ${String(err)}`);
       });

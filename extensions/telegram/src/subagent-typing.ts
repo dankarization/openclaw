@@ -4,6 +4,8 @@ import { TELEGRAM_SUBAGENT_TYPING_MAX_DURATION_MS } from "./chat-action-timing.j
 import type { TelegramSubagentTypingPresentation } from "./subagent-typing-policy.js";
 import { parseTelegramTarget } from "./targets.js";
 
+export { resolveTelegramSubagentTypingPresentation } from "./subagent-typing-policy.js";
+
 type TelegramSubagentTypingRoute = {
   accountId?: string;
   to: string;

@@ -58,8 +58,8 @@ export function createSubagentSpawnLifecycleEmitter(params: {
   requesterOrigin?: DeliveryContext;
   requestThreadBinding: boolean;
   spawnMode: SpawnSubagentMode;
-  /** Recorded with the run; do not recompute from the route snapshot. */
-  publicPresentation: boolean;
+  /** Progress-event facts recorded with the run; do not recompute from the route snapshot. */
+  progressFacts: { publicPresentation: boolean; requesterAgentId?: string };
   resolvedModelMetadata: {
     resolvedModel?: string;
     resolvedProvider?: string;
@@ -85,7 +85,7 @@ export function createSubagentSpawnLifecycleEmitter(params: {
               runId: hookRunId,
               childSessionKey: params.childSessionKey,
               requester: params.progressOrigin,
-              publicPresentation: params.publicPresentation,
+              ...params.progressFacts,
             },
             hookContext(hookRunId),
           );

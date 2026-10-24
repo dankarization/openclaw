@@ -712,6 +712,8 @@ type PluginHookSubagentProgressEvent =
        * and internal runs are false. Listeners must not infer this themselves.
        */
       publicPresentation: boolean;
+      /** Effective requester agent recorded at spawn (also for global/legacy requester keys). */
+      requesterAgentId?: string;
     }
   | {
       phase: "ended";

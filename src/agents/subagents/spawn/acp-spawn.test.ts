@@ -1178,6 +1178,11 @@ describe("spawnAcpDirect", () => {
       threadId: undefined,
     });
     expect(gatewayRequest("agent")?.params?.accountId).toBe("work");
+    // Thread-direct ACP output is visible in the bound thread, so it is publicly presented.
+    expect(hoisted.registerSubagentRunMock.mock.calls[0]?.[0]).toMatchObject({
+      expectsCompletionMessage: false,
+      publicPresentation: true,
+    });
   });
 
   it.each(["bot-alpha", "reviewer", undefined])(

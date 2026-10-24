@@ -10,6 +10,7 @@ import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "../../internal-runtime-context.js";
+import { resolveSubagentPublicPresentation } from "../public-presentation.js";
 
 export type SubagentCompletionMode = "collector" | "quiet" | "thread-direct" | "announce";
 
@@ -133,6 +134,8 @@ export function buildSubagentSpawnEnvelope(params: {
     isCronSessionKey(params.requesterSessionKey);
   return {
     systemPrompt: lines.join("\n"),
+    /** Same completion semantics as the notes: parent-target, quiet, and collector runs are private. */
+    publicPresentation: resolveSubagentPublicPresentation(params),
     // Keep per-spawn identity after the shared system/tool prefix, with the task it describes.
     message: buildSubagentTaskMessage({
       ...params,

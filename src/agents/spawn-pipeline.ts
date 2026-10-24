@@ -110,6 +110,7 @@ export async function runSpawnPipeline<TState>(
             requester: params.progressOrigin,
             // Fail closed when registration did not record eligibility.
             publicPresentation: registration.publicPresentation === true,
+            requesterAgentId: registration.requesterAgentId,
           },
           {
             runId,

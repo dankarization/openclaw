@@ -118,7 +118,7 @@ describe("Telegram detached-subagent typing integration", () => {
     expect(sendRuntimeMocks.sendTypingTelegram).not.toHaveBeenCalled();
   });
 
-  it("honors a requester agent typingMode override", async () => {
+  it("honors the recorded requester agent typingMode, even for a global requester key", async () => {
     const { progressHandler } = registerWithConfig({
       agents: {
         defaults: { typingMode: "instant" },
@@ -126,8 +126,9 @@ describe("Telegram detached-subagent typing integration", () => {
       },
     });
 
-    progressHandler?.(progressEvent("started", "agent-never"), {
-      requesterSessionKey: "agent:research:main",
+    // The session key carries no agent; the spawn-recorded requesterAgentId is authoritative.
+    progressHandler?.(progressEvent("started", "agent-never", { requesterAgentId: "research" }), {
+      requesterSessionKey: "global",
     });
     await settleTyping();
 
@@ -189,13 +190,14 @@ async function settleTyping(): Promise<void> {
 function progressEvent(
   phase: "started" | "ended",
   runId: string,
-  extras?: { publicPresentation?: boolean },
+  extras?: { publicPresentation?: boolean; requesterAgentId?: string },
 ) {
   return {
     phase,
     runId,
     childSessionKey: `agent:main:subagent:${runId}`,
     publicPresentation: extras?.publicPresentation ?? true,
+    ...(extras?.requesterAgentId ? { requesterAgentId: extras.requesterAgentId } : {}),
     requester: {
       channel: "telegram",
       accountId: "work",

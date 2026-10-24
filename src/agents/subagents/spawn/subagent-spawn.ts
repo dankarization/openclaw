@@ -441,7 +441,7 @@ export async function spawnSubagentDirect(
       requesterOrigin,
       requestThreadBinding,
       spawnMode,
-      publicPresentation: !["quiet", "collector"].includes(completionMode),
+      progressFacts: { publicPresentation: envelope.publicPresentation, requesterAgentId },
       resolvedModelMetadata,
     });
     const childTarget = { childSessionKey, childAgentId: targetAgentId };
@@ -575,7 +575,7 @@ export async function spawnSubagentDirect(
           completionRequesterSessionId,
           completionRequesterLifecycleRevision,
           spawnMode,
-          publicPresentation: !["quiet", "collector"].includes(completionMode),
+          publicPresentation: envelope.publicPresentation,
           collect: params.collect === true,
           swarmRequesterSessionKey: params.collect ? requesterInternalKey : undefined,
           swarmLaunchIdempotencyKey: params.collect ? childIdem : undefined,
