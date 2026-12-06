@@ -315,6 +315,30 @@ describe("Telegram guest ingress and delivery", () => {
       expect(mocks.outcome).toHaveBeenLastCalledWith({ kind: "failed-retryable", error });
     },
   );
+  it("answers once when ingress retries after transient preparation fails", async () => {
+    const error = new Error("transient runtime preparation");
+    const onAdopted = vi.fn(async () => {});
+    mocks.lifecycle = {
+      abortSignal: new AbortController().signal,
+      onAdopted,
+      onDeferred: vi.fn(),
+      onAbandoned: vi.fn(async () => {}),
+    };
+    mocks.dispatch.mockRejectedValueOnce(error);
+    const { bot, api } = setup();
+    const guestUpdate = update();
+
+    await bot.handleUpdate(guestUpdate);
+    expect(mocks.outcome).toHaveBeenLastCalledWith({ kind: "failed-retryable", error });
+    expect(onAdopted).not.toHaveBeenCalled();
+    expect(api).not.toHaveBeenCalled();
+
+    await bot.handleUpdate(guestUpdate);
+    expect(onAdopted).toHaveBeenCalledTimes(1);
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(mocks.outcome).toHaveBeenLastCalledWith({ kind: "completed" });
+  });
+
   it("does not replay a dispatch failure after durable adoption", async () => {
     mocks.lifecycle = {
       abortSignal: new AbortController().signal,
