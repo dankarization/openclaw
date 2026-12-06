@@ -87,6 +87,32 @@ describe("session groups catalog", () => {
     expect(catalog()).toEqual(afterReorder);
   });
 
+  it("commits exactly one of two concurrent catalog writes with the same precondition", async () => {
+    const initialOrder = ["category:One", "category:Two", "ungrouped"];
+    await put(["One", "Two"], { sectionOrder: initialOrder });
+    const expected = { names: ["One", "Two"], sectionOrder: catalog().sectionOrder };
+    const candidates = ["Left", "Right"].map((name) => ({
+      names: ["One", "Two", name],
+      sectionOrder: [...initialOrder, "category:" + name],
+    }));
+
+    const outcomes = await Promise.allSettled(
+      candidates.map((candidate) =>
+        put(candidate.names, { expected, sectionOrder: candidate.sectionOrder }),
+      ),
+    );
+    const winner = outcomes.findIndex((outcome) => outcome.status === "fulfilled");
+    expect(winner).toBeGreaterThanOrEqual(0);
+    expect(outcomes[1 - winner]).toMatchObject({
+      status: "rejected",
+      reason: expect.objectContaining({ message: expect.stringContaining("catalog changed") }),
+    });
+    expect(catalog()).toMatchObject({
+      groups: groups(...candidates[winner]!.names),
+      sectionOrder: candidates[winner]!.sectionOrder,
+    });
+  });
+
   it("accepts matching normalized preconditions and preserves unguarded callers", async () => {
     await put(["One", "Two"], { sectionOrder: ["category:One", "category:Two", "work"] });
     await put(["Two", "One"], {
