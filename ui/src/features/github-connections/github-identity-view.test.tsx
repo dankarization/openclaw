@@ -81,6 +81,50 @@ describe("GitHub identity view", () => {
     expect(details?.textContent).toContain("Synthetic provider detail");
   });
 
+  it.each([
+    ["access_denied", "GitHub sign-in was denied. Select Continue with GitHub to start again."],
+    [
+      "expired",
+      "This one-time code is no longer active. Select Continue with GitHub to request a new code.",
+    ],
+    [
+      "incorrect_device_code",
+      "GitHub rejected the code for this sign-in. Select Continue with GitHub to request a new code.",
+    ],
+  ] as const)(
+    "explains %s and only starts again on Continue with GitHub",
+    async (status, message) => {
+      const newCode = {
+        ...authorizationCode,
+        requestId: "44444444-4444-4444-8444-444444444444",
+        userCode: "FAKE-5678",
+      };
+      const start = vi.fn().mockReturnValueOnce(authorizationCode).mockReturnValueOnce(newCode);
+      const poll = vi.fn(() => ({ status }));
+      const { identity } = setupRequest(
+        { "tools.github.authorize.start": start, "tools.github.authorize.poll": poll },
+        { mutation: true },
+      );
+      const view = mountSolid(() => <GitHubConnectionSetup identity={identity} />);
+      const continueWithGitHub = () => view.getByRole("button", { name: /^Continue with GitHub$/ });
+      continueWithGitHub().click();
+      await vi.advanceTimersByTimeAsync(authorizationCode.pollAfterMs);
+      flush();
+
+      expect(view.getByText(message)).toBeTruthy();
+      expect(view.queryByText(authorizationCode.userCode)).toBeNull();
+      await vi.advanceTimersByTimeAsync(authorizationCode.expiresInMs);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(poll).toHaveBeenCalledTimes(1);
+
+      continueWithGitHub().click();
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(view.getByText(newCode.userCode)).toBeTruthy();
+    },
+  );
+
   it("shows device request and cancellation progress before the server settles", async () => {
     const start = createDeferred<typeof authorizationCode>();
     const cancel = createDeferred<{ cancelled: boolean }>();
@@ -105,6 +149,34 @@ describe("GitHub identity view", () => {
     cancel.resolve({ cancelled: true });
     await vi.advanceTimersByTimeAsync(0);
     flush();
+    expect(view.getByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
+  });
+
+  it("keeps cancellation uncertainty and details separate while allowing another attempt", async () => {
+    const cancel = vi.fn().mockRejectedValueOnce(new Error("Synthetic Gateway detail"));
+    cancel.mockResolvedValueOnce({ cancelled: true });
+    const { identity } = setupRequest({
+      "tools.github.authorize.start": () => authorizationCode,
+      "tools.github.authorize.cancel": cancel,
+    });
+    const view = mountSolid(() => <GitHubConnectionSetup identity={identity} />);
+    await identity.startAuthorization();
+    flush();
+    view.getByRole("button", { name: "Cancel" }).click();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    expect(view.getByText("Couldn’t confirm cancellation")).toBeTruthy();
+    expect(view.getByText("Sign-in may still be active.")).toBeTruthy();
+    const details = view.container.querySelector("details");
+    expect(details?.open).toBe(false);
+    expect(details?.textContent).toContain("Synthetic Gateway detail");
+    expect(view.getByText("Synthetic Gateway detail").closest("details")).toBe(details);
+
+    view.getByRole("button", { name: "Try canceling again" }).click();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(cancel).toHaveBeenCalledTimes(2);
     expect(view.getByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
   });
 

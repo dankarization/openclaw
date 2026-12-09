@@ -53,8 +53,6 @@ async function loadGalleryImage(
     }
     release = retainManagedImageBlobUrl(resource.cacheKey);
   } else {
-    // Legacy files and third-party URLs have no bounded rendition contract.
-    // Keep their original bytes on the explicit selection/download path.
     if (thumbnail && !isCanonicalInboundMediaSource(image.url) && !isInlineImageSource(image.url)) {
       return null;
     }
