@@ -196,12 +196,24 @@ unixTest.each(["absolute", "relative"] as const)(
       await fs.mkdir(path.join(actual, "bin"), { recursive: true });
       await fs.symlink(path.join(actual, "bin"), path.join(configured, "alias"));
       const script = await fs.readFile(command, "utf8");
-      await fs.writeFile(path.join(actual, "whisper-cli"), script, { mode: 0o700 });
-      await fs.writeFile(
-        path.join(configured, "whisper-cli"),
-        script.replace(JSON.stringify(transcript), JSON.stringify("DECOY TRANSCRIPT")),
-        { mode: 0o700 },
-      );
+      const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+      for (const [dir, text] of [
+        [actual, transcript],
+        [configured, "DECOY TRANSCRIPT"],
+      ] as const) {
+        const program = path.join(dir, "fixture-cli.cjs");
+        await fs.writeFile(
+          program,
+          script
+            .slice(script.indexOf("\n") + 1)
+            .replace(JSON.stringify(transcript), JSON.stringify(text)),
+        );
+        await fs.writeFile(
+          path.join(dir, "whisper-cli"),
+          `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(program)} "$@"\n`,
+          { mode: 0o700 },
+        );
+      }
       const directory = form === "absolute" ? configured : path.relative(process.cwd(), configured);
       await withEnvAsync({ PATH: directory + "/alias/.." }, async () => {
         expect(await Promise.all([invoke(0), invoke(1)])).toEqual([transcript, transcript]);
