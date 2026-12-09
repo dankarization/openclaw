@@ -3,13 +3,13 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { readToolStringParam } from "../../agents/tools/common.js";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
 import type { ChannelThreadingToolContext } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { parseSessionDeliveryRoute } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
-import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 import { isConfiguredChannel, listConfiguredMessageChannels } from "./channel-selection.js";
 
@@ -17,16 +17,36 @@ type InternalSourceReplySinkInput = {
   cfg: OpenClawConfig;
   action: string;
   toolContext?: ChannelThreadingToolContext;
+  /** The session the producing run writes to. */
   sessionKey?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   messageActionAuthorization?: MessageActionAuthorization;
 };
 
-function hasExplicitRouteParam(params: Record<string, unknown>): boolean {
+export function hasExternalRouteParam(
+  input: Pick<InternalSourceReplySinkInput, "toolContext" | "sessionKey">,
+  params: Record<string, unknown>,
+): boolean {
+  if (
+    Array.isArray(params.targets) &&
+    params.targets.some((value) => normalizeOptionalString(value))
+  ) {
+    return true;
+  }
+  const channel = readToolStringParam(params, "channel");
+  const targets = ["target", "to", "channelId"].map((key) => readToolStringParam(params, key));
+  if (!channel && !targets.some(Boolean)) {
+    return false;
+  }
+  // Route hints may restate the admitted WebChat source, never select a new one.
   return (
-    readTrimmedStringAlias(params, ["channel", "target", "to", "channelId"]) !== undefined ||
-    (Array.isArray(params.targets) &&
-      params.targets.some((value) => normalizeOptionalString(value)))
+    normalizeMessageChannel(input.toolContext?.currentChannelProvider) !==
+      INTERNAL_MESSAGE_CHANNEL ||
+    (channel !== undefined && normalizeMessageChannel(channel) !== INTERNAL_MESSAGE_CHANNEL) ||
+    targets.some((target) => target !== undefined && target !== input.sessionKey) ||
+    ["accountId", "threadId", "replyTo"].some(
+      (key) => readToolStringParam(params, key) !== undefined,
+    )
   );
 }
 
@@ -37,13 +57,12 @@ function hasCurrentSourceReplyContext(input: InternalSourceReplySinkInput): bool
   }
   if (provider === INTERNAL_MESSAGE_CHANNEL) {
     if (
+      (input.sessionKey && input.toolContext?.currentChannelId === input.sessionKey) ||
       input.messageActionAuthorization?.toolContext?.currentChannelProvider ===
-      INTERNAL_MESSAGE_CHANNEL
+        INTERNAL_MESSAGE_CHANNEL
     ) {
       return true;
     }
-    // The message tool replaces ambient webchat context with an external route
-    // encoded in the session key. Do not classify that route as a private sink.
     const route = parseSessionDeliveryRoute(input.sessionKey);
     const channel = route ? normalizeMessageChannel(route.channel) : undefined;
     return !channel || channel === INTERNAL_MESSAGE_CHANNEL;
@@ -63,13 +82,13 @@ export async function shouldUseInternalSourceReplySink(
   input: InternalSourceReplySinkInput,
   params: Record<string, unknown>,
 ): Promise<boolean> {
-  const hasImplicitCurrentSourceRoute =
+  const hasCurrentSourceRoute =
     input.action === "send" &&
     input.sourceReplyDeliveryMode === "message_tool_only" &&
     hasCurrentSourceReplyContext(input) &&
     Boolean(input.sessionKey?.trim()) &&
-    !hasExplicitRouteParam(params);
-  if (!hasImplicitCurrentSourceRoute) {
+    !hasExternalRouteParam(input, params);
+  if (!hasCurrentSourceRoute) {
     return false;
   }
   if (

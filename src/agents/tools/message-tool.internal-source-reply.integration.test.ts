@@ -1,5 +1,6 @@
 // Integration coverage for real cron message authority and targetless WebChat
 // replies through the internal source-reply sink and embedded-run payload projection.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -41,6 +42,7 @@ import {
 } from "../../sessions/transcript-events.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
 import { extractMessagingToolSourceReplyPayload } from "../embedded-agent-messaging-extraction.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "../embedded-agent-runner/run/attempt-transcript-lifecycle.js";
@@ -392,32 +394,95 @@ describe("WebChat message tool internal source reply", () => {
     },
   );
 
-  it("reports a route-less inter-session send as a transcript record, not a channel delivery", async () => {
-    const tool = createCurrentSourceMessageTool({
-      agentSessionKey: "agent:main:main",
-      sourceReplyDeliveryMode: "message_tool_only",
-      inputProvenance: {
-        kind: "inter_session",
-        sourceSessionKey: "agent:main:subagent:child",
-        sourceTool: "sessions_send",
-      },
-    });
+  it("reports an inter-session send in an externally bound session as a transcript record", async () => {
+    await withOpenClawTestState(
+      { layout: "state-only", prefix: "inter-session-external-" },
+      async (state) => {
+        const sessionKey = "agent:main:main";
+        const sessionId = "whatsapp-main";
+        const storePath = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");
+        await replaceSessionEntry(
+          { agentId: "main", sessionKey, storePath },
+          {
+            sessionId,
+            updatedAt: 1,
+            delivery: normalizeSessionDeliveryState({
+              context: { channel: "whatsapp", to: "+15550001111" },
+            }),
+          },
+        );
+        const tool = createCurrentSourceMessageTool({
+          agentSessionKey: sessionKey,
+          agentId: "main",
+          sourceReplyDeliveryMode: "message_tool_only",
+          inputProvenance: {
+            kind: "inter_session",
+            sourceSessionKey: "agent:main:subagent:child",
+            sourceTool: "sessions_send",
+          },
+        });
 
-    const toolResult = await tool.execute("message-call", {
-      action: "send",
-      message: "Child task finished.",
-    });
+        const toolResult = await tool.execute("message-call", {
+          action: "send",
+          message: "Child task finished.",
+        });
 
-    expect(toolResult.details).toMatchObject({
-      target: "current-run",
-      sourceReplySink: "internal-ui",
-    });
-    expect(toolResult.content).toEqual([
-      {
-        type: "text",
-        text: "Recorded reply in the current session transcript via internal-ui. This send did not deliver it to an external channel.",
+        expect(toolResult.details).toMatchObject({
+          target: "current-run",
+          sourceReplySink: "internal-ui",
+        });
+        expect(toolResult.content).toEqual([
+          {
+            type: "text",
+            text: "Recorded reply in the current chat history via internal-ui. This send did not deliver it to an external channel.",
+          },
+        ]);
+        expect(
+          readEmbeddedMessageDeliveryFact(asOptionalRecord(toolResult.details)?.messageDelivery)
+            ?.sourceReplyDelivered,
+        ).toBeUndefined();
       },
-    ]);
+    );
+  });
+
+  it("answers a Control UI user from an inter-session result turn", async () => {
+    await withOpenClawTestState(
+      { layout: "state-only", prefix: "inter-session-dashboard-" },
+      async (state) => {
+        const sessionKey = "agent:main:dashboard:settle";
+        const sessionId = "dashboard-settle";
+        const storePath = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");
+        await replaceSessionEntry(
+          { agentId: "main", sessionKey, storePath },
+          { sessionId, updatedAt: 1, delivery: { kind: "internal" } },
+        );
+        const tool = createCurrentSourceMessageTool({
+          agentSessionKey: sessionKey,
+          agentId: "main",
+          inputProvenance: {
+            kind: "inter_session",
+            sourceSessionKey: "agent:main:subagent:child",
+            sourceTool: "subagent_announce",
+          },
+        });
+
+        const toolResult = await tool.execute("message-call", {
+          action: "send",
+          message: "Your dates are corrected.",
+        });
+
+        expect(toolResult.content).toEqual([
+          {
+            type: "text",
+            text: "Sent visible reply to the current source conversation via internal-ui.",
+          },
+        ]);
+        expect(
+          readEmbeddedMessageDeliveryFact(asOptionalRecord(toolResult.details)?.messageDelivery)
+            ?.sourceReplyDelivered,
+        ).toBe(true);
+      },
+    );
   });
 
   it("stages a trusted HTML buffer before acknowledging the current-source send", async () => {
@@ -452,6 +517,54 @@ describe("WebChat message tool internal source reply", () => {
         await expect(fs.readFile(mediaPath as string)).resolves.toEqual(attachment);
       },
     );
+  });
+
+  it("delivers a PDF explicitly addressed to the current WebChat session", async () => {
+    await withOpenClawTestState({ layout: "state-only", prefix: "webchat-pdf-" }, async (state) => {
+      const { stateDir, workspaceDir } = state;
+      const sessionKey = "agent:main:telegram:direct:123";
+      const sessionId = "print-proof-session";
+      const storePath = state.statePath("agents", "main", "sessions", "sessions.json");
+      const scope = { agentId: "main", sessionKey, sessionId, storePath };
+      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+      await fs.mkdir(workspaceDir, { recursive: true });
+      const media = path.join(workspaceDir, "print-proof.pdf");
+      await fs.writeFile(media, "%PDF-1.4\n%%EOF\n");
+      const tool = createCurrentSourceMessageTool({
+        workspaceDir,
+        agentSessionKey: sessionKey,
+        currentChannelId: sessionKey,
+        sessionId,
+      });
+      const send = { action: "send", media, target: sessionKey };
+      for (const [id, route] of Object.entries({
+        "other-session": { target: "agent:main:dashboard:other" },
+        "explicit-thread": { thread_id: "other-thread" },
+        "explicit-reply": { reply_to: "other-message" },
+      })) {
+        await expect(tool.execute(id, { ...send, channel: "webchat", ...route })).rejects.toThrow(
+          'Unknown channel "webchat"',
+        );
+      }
+      await tool.execute("target-only", send);
+      await tool.execute("with-channel", { ...send, channel: "webchat" });
+      const attachments = (await loadTranscriptEvents(scope))
+        .map(readTranscriptEventMessage)
+        .flatMap(readAssistantDisplayContent)
+        .filter((block) => block.type === "attachment")
+        .map((block) => asOptionalRecord(block.attachment));
+      expect(attachments).toHaveLength(2);
+      for (const attachment of attachments) {
+        expect(attachment).toMatchObject({ label: "print-proof.pdf", mimeType: "application/pdf" });
+        await expect(
+          resolveManagedOutgoingMediaArtifactDownload({
+            ...scope,
+            artifactId: String(attachment?.artifactId),
+            stateDir,
+          }),
+        ).resolves.toMatchObject({ type: "file", title: "print-proof.pdf" });
+      }
+    });
   });
 
   it("publishes the final workspace HTML as a durable attachment without granting automatic publication", async () => {
@@ -575,12 +688,36 @@ describe("WebChat message tool internal source reply", () => {
             containerWorkdir: "/sandbox",
           },
         });
+        // The local runner executes guest Python on the host. Some macOS Python
+        // builds lack descriptor-relative open even when /usr/bin/python3 supports it.
+        const supportsPinnedReads = (python: string) =>
+          spawnSync(python, [
+            "-c",
+            "import os, sys; sys.exit(0 if os.open in os.supports_dir_fd else 1)",
+          ]).status === 0;
+        const python =
+          process.platform === "darwin" && !supportsPinnedReads("python3")
+            ? "/usr/bin/python3"
+            : "python3";
+        if (!supportsPinnedReads(python)) {
+          throw new Error(
+            "The remote bridge fixture requires Python with descriptor-relative open.",
+          );
+        }
+        const runLocalShell = createLocalRemoteShellScriptRunner();
         const sandboxFsBridge = createRemoteShellSandboxFsBridge({
           sandbox,
           runtime: {
             remoteWorkspaceDir,
             remoteAgentWorkspaceDir: remoteWorkspaceDir,
-            runRemoteShellScript: createLocalRemoteShellScriptRunner(),
+            runRemoteShellScript: (command) =>
+              runLocalShell({
+                ...command,
+                script: command.script.replace(
+                  'python3 -c "$python_script" "$@"',
+                  `${python} -c "$python_script" "$@"`,
+                ),
+              }),
           },
         });
         const bridgeReadFile = vi.spyOn(sandboxFsBridge, "readFile");
@@ -602,6 +739,7 @@ describe("WebChat message tool internal source reply", () => {
         await expect(fs.readFile(sourceReply?.mediaUrls?.[0] as string, "utf8")).resolves.toBe(
           html,
         );
+        expect(bridgeReadFile).toHaveBeenCalled();
 
         bridgeReadFile.mockClear();
         const deniedTool = createCurrentSourceMessageTool({
