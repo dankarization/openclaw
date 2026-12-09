@@ -10,6 +10,7 @@ import type {
   AgentTurnStartOwner,
   RequesterSettleWakeReplay,
 } from "./agent-turn/internal-facade.types.js";
+import type { PreparedSessionRun } from "./in-process-session-run.js";
 import type { GatewayOperatorRoleActor } from "./server-methods/shared-types.js";
 import type {
   GatewayAgentRunTaskOwner,
@@ -22,12 +23,16 @@ import type {
 import type { TrustedSessionCreation } from "./session-creation-provenance.js";
 
 export type PrepareInProcessAgentExecutionOptions = {
+  /** Captured by the host from an authorized existing fork source; never a wire field. */
+  sessionRun?: PreparedSessionRun;
   agentId: string;
   pluginRuntimeOwnerId: string;
   resolveGatewayContext?: GatewayContextResolver;
 };
 
 export type DispatchGatewayMethodInProcessOptions = {
+  /** Explicit completion custody for this dispatch only; never inherited or sent on the wire. */
+  sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
   /** Exact host-owned source reference for an in-process agent continuation. */
   controllerInput?: SessionControllerInput;
   privateCompletion?: true;
@@ -68,6 +73,8 @@ export type DispatchGatewayMethodInProcessOptions = {
   resolveGatewayContext?: GatewayContextResolver;
   prepareDispatchCurrent?: () => Promise<void>;
   sessionMutationCommitGuard?: () => void;
+  /** Captured physical target; refusal must never redirect this mutation to another store. */
+  expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
 };
 
 export type ResolvedInProcessGatewayDispatch = {
@@ -98,4 +105,9 @@ export type OperatorToolGatewayAuthority = {
   assertCurrent?: () => void;
   /** Pure input policy; applies at effects, never settled results or cleanup. */
   assertInputCommitAllowed?: () => void;
+};
+
+/** Private continuation constraints captured by the accepting host owner. */
+export type OperatorContinuationOptions = {
+  retainRequester?: true;
 };

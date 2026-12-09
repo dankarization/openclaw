@@ -80,7 +80,7 @@ Variables are case-insensitive. `{think}` is an alias for `{thinkingLevel}`.
 - `allowCollaborativeSteering`: defaults to `true`. An explicit `false` with quiet fallback queues another person’s input quietly for a new turn under the submitter’s identity and current policy. When set to `true`, admitted human input in the same conversation may steer under the active turn's original identity and prepared permissions, even when the message author has fewer permissions. Ordinary guidance from the same requester in the same conversation retains the running turn’s prepared permissions without replacing its capabilities or tool bindings. Queue modes, current access, live execution authority, execution-setting checks, and explicit cross-session `sessions_send(mode="steer")` authorization remain authoritative. See [Steering scope](/concepts/queue-steering#scope).
 - The queue uses a built-in 500ms debounce for steer, followup, and collect batching.
 - `cap`: maximum queued messages before the drop policy applies. Default: `20`.
-- `drop`: strategy when the cap is exceeded. `"summarize"` (default) drops oldest entries but keeps compact summaries; `"old"` drops oldest without summaries; `"new"` rejects the newest item.
+- `drop`: strategy when the cap is exceeded. `"summarize"` (default) runs the oldest entries together as one combined turn that keeps every message whole; `"old"` drops oldest entries; `"new"` rejects the newest item.
 - `byChannel`: per-channel `mode` overrides keyed by provider id.
 - `debounceMsByChannel`: per-channel debounce overrides in milliseconds, keyed by provider id.
 
@@ -91,10 +91,11 @@ Use `messages.inbound.debounceMs` for the global pre-queue debounce window.
 ### Agent coordination delivery
 
 Set `messages.agentCoordination: "steer"` to try compatible implicit
-inter-session messages in the recipient's active turn before queueing a new
-turn. This is independent of `messages.queue.mode`, which controls human
+reply-waiting inter-session messages in the recipient's active turn before
+queueing a new turn. A steered message has no inline reply; use explicit
+`mode: "followup"` when a separate reply is needed. This is independent of `messages.queue.mode`, which controls human
 messages. Set `"queue"` or omit the setting to keep existing agent routing,
-including the existing steering paths for supervised children.
+including zero-wait sends to busy peers and steering for supervised children.
 
 Eligible updates that reach the runtime before the same execution boundary
 are processed in arrival order. An idle recipient or a definite steering

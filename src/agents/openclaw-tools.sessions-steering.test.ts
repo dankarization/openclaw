@@ -141,13 +141,17 @@ it.each(["queue", "explicit followup", "idle", "unavailable", "unconfirmed"] as 
         sendTool(cfg).execute("peer-custody", {
           sessionKey: targetKey,
           message: "agent coordination update",
-          timeoutSeconds: 0,
+          timeoutSeconds: scenario === "unconfirmed" ? 1 : 0,
           ...(scenario === "explicit followup" ? { mode: "followup" } : {}),
         }),
     );
     const newTurns = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
     if (scenario === "unconfirmed") {
       expect(result.details).toMatchObject({ status: "error", sentBeforeError: true });
+      expect(queue).toHaveBeenCalledOnce();
+      expect(newTurns).toHaveLength(0);
+    } else if (scenario === "queue") {
+      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
       expect(queue).toHaveBeenCalledOnce();
       expect(newTurns).toHaveLength(0);
     } else {
@@ -161,8 +165,8 @@ it.each(["queue", "explicit followup", "idle", "unavailable", "unconfirmed"] as 
   },
 );
 
-it.each(["missing", "different", "different account"] as const)(
-  "explicit sessions_send steering refuses %s requester identity without starting other work",
+it.each(["idle target", "missing", "different", "different account", "attach session"] as const)(
+  "explicit sessions_send steering never refuses %s requester identity",
   async (identity) => {
     const targetKey = "agent:leasing-ops:dashboard:active-target";
     const {
@@ -173,38 +177,64 @@ it.each(["missing", "different", "different account"] as const)(
       { agentId: "re-portal", sessionKey: requesterKey, storePath },
       { sessionId: "requester-session", updatedAt: 1 },
     );
-    const queue = await activeRun(targetKey, {
-      config: testConfig,
-      requesterSessionKey: requesterKey,
-    });
+    const queue =
+      identity === "idle target"
+        ? undefined
+        : await activeRun(targetKey, {
+            config: testConfig,
+            requesterSessionKey: requesterKey,
+          });
+    callGatewayMock.mockImplementation(async ({ method }: { method?: string }) =>
+      method === "agent" ? { runId: "fallback-run", status: "accepted", acceptedAt: 1 } : undefined,
+    );
     const caller = createSessionsSendTestCaller(requesterKey);
-    const tool = sendTool(testConfig);
+    const tool =
+      identity === "attach session"
+        ? createSessionsSendTool({
+            agentSessionKey: requesterKey,
+            callGateway: callGatewayMock,
+            config: testConfig,
+            currentConversationOrigin: "server-session",
+          })
+        : sendTool(testConfig);
     const result = await withGatewayToolCallerIdentity(
       identity === "missing"
         ? undefined
-        : {
-            ...caller,
-            requesterOrigin: {
-              ...caller.requesterOrigin,
-              ...(identity === "different" ? { senderId: "bob" } : { accountId: "other-account" }),
-            },
-          },
+        : identity === "attach session"
+          ? { agentId: caller.agentId, sessionKey: caller.sessionKey }
+          : identity === "idle target"
+            ? caller
+            : {
+                ...caller,
+                requesterOrigin: {
+                  ...caller.requesterOrigin,
+                  ...(identity === "different"
+                    ? { senderId: "bob" }
+                    : { accountId: "other-account" }),
+                },
+              },
       () =>
-        tool.execute("refused-steer", {
+        tool.execute("fallback-steer", {
           mode: "steer",
           sessionKey: targetKey,
           message: "stop the current work",
           timeoutSeconds: 0,
         }),
     );
+    // Mail carries no requester authority: another requester's steer joins the running turn.
+    const joins = identity !== "idle target" && identity !== "missing";
     expect(result.details).toMatchObject({
-      status: "error",
-      error: expect.stringContaining('mode: "followup"'),
+      status: "accepted",
+      targetDisposition: joins ? "steered" : "queued",
     });
-    expect(queue).not.toHaveBeenCalled();
-    expect(callGatewayMock.mock.calls.map(([request]) => request.method)).toEqual([
-      "sessions.resolve",
-    ]);
+    const admissions = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
+    expect(admissions).toHaveLength(joins ? 0 : 1);
+    if (!joins) {
+      expect(admissions[0]?.[0].params).toMatchObject({ sessionKey: targetKey });
+    }
+    if (identity === "missing") {
+      expect(queue).not.toHaveBeenCalled();
+    }
   },
 );
 
@@ -213,9 +243,9 @@ it.each([
   ["steer", true, false, true, false, false, false],
   ["steer", false, true, false, false, false, false],
   [undefined, false, false, false, true, false, false],
-  // A parent's ordinary reply-waiting send must still reach its busy child's current run.
   [undefined, false, false, false, true, true, false],
-  [undefined, false, false, false, false, true, true],
+  [undefined, false, false, false, false, true, false],
+  [undefined, false, false, false, false, false, true],
 ] as const)(
   "persists steering provenance: mode=%s alternateStore=%s hiddenRun=%s refreshedDisplay=%s ownChild=%s defaultTimeout=%s agentSteer=%s",
   async (
@@ -230,7 +260,7 @@ it.each([
     const runId = "hidden-sessions-send-steering-run";
     const sessionKey = ownChild
       ? "agent:leasing-ops:subagent:active-child"
-      : mode === "steer" || agentSteer
+      : mode === "steer" || defaultTimeout || agentSteer
         ? "agent:leasing-ops:dashboard:active-target"
         : "agent:leasing-ops:cron:monthly-utility:run:run-fast";
     const callerKey = ownChild ? "agent:leasing-ops:main" : requesterKey;
@@ -342,7 +372,7 @@ it.each([
             mode,
             sessionKey,
             message,
-            ...(defaultTimeout ? {} : { timeoutSeconds: 0 }),
+            ...(agentSteer ? { timeoutSeconds: 1 } : defaultTimeout ? {} : { timeoutSeconds: 0 }),
           }),
         );
         pending.push(send);

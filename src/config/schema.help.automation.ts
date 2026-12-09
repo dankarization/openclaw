@@ -321,11 +321,11 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "messages.queue.debounceMsByChannel":
     "Per-channel debounce overrides for queue behavior keyed by channel ID, including plugin channels. Use this to tune burst handling independently for chat surfaces with different pacing.",
   "messages.queue.cap":
-    "Maximum number of queued inbound items retained before drop policy applies. Default is 20; keep caps bounded in noisy channels so memory usage remains predictable.",
+    "Maximum number of queued inbound items before drop policy applies. Default is 20.",
   "messages.queue.drop":
-    'Drop strategy when queue cap is exceeded. "summarize" drops oldest entries but preserves compact summaries; "old" drops oldest without summaries; "new" rejects the newest item. Use "summarize" for long-running chats where context matters.',
+    'Drop strategy when queue cap is exceeded. "summarize" moves the oldest entries into one combined turn that keeps every message whole; "old" drops oldest entries; "new" rejects the newest item. Use "summarize" so no message is lost.',
   "messages.agentCoordination":
-    'Delivery for implicit agent coordination. "steer" tries the recipient’s compatible active run first; "queue" (default) keeps existing routing. Explicit send modes and the human message queue are unchanged.',
+    'Delivery for implicit reply-waiting agent coordination. "steer" tries a compatible active run first; "queue" (default) keeps existing routing. Explicit send modes and the human message queue are unchanged.',
   "messages.inbound":
     "Direct inbound debounce settings used before queue/turn processing starts. Configure this for provider-specific rapid message bursts from the same sender.",
   "messages.inbound.byChannel":
