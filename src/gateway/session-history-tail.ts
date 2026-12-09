@@ -16,7 +16,7 @@ import {
 } from "./chat-display-projection.core.js";
 import {
   dropPreSessionStartAnnouncePairs,
-  isProjectedHistoryTurnBoundaryMessage,
+  projectedHistoryTurnBoundary,
   createPreSessionStartAnnouncePairFilter,
 } from "./chat-display-projection.history.js";
 import type { LinkedChannelSenderDisplayPreparation } from "./chat-display-projection.linked-sender-preparation.js";
@@ -315,6 +315,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   effectiveMaxChars: number;
   toolResultMaxChars?: number;
   includePluginSteering?: boolean;
+  includeCommentaryLineRanges?: boolean;
   max: number;
   maxBytes: number;
   offset?: number;
@@ -428,6 +429,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       {
         subagentCoordination: params.readers.subagentCoordination,
         includeCommentaryFallbacks: true,
+        includeCommentaryLineRanges: params.includeCommentaryLineRanges,
         includePluginSteering: params.includePluginSteering,
         maxChars: params.effectiveMaxChars,
         toolResultMaxChars: params.toolResultMaxChars,
@@ -436,7 +438,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
         ...(resolveProfileDisplay && !params.deferProfileDisplay
           ? { resolveCurrentUserProfileDisplay }
           : {}),
-        turnBoundaryPending: isProjectedHistoryTurnBoundaryMessage(contextMessage),
+        turnBoundaryPending: projectedHistoryTurnBoundary(contextMessage),
       },
     );
     if (newerContext.length > 0) {
