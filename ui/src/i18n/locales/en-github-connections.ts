@@ -92,9 +92,8 @@ const enGitHubConnections = {
     githubCancelling: "Requesting cancellation…",
     githubFinishing: "Finishing sign-in…",
     githubCancelFailed: "Couldn’t confirm cancellation",
-    githubCancelFailedHint:
-      "Sign-in is still active. Wait for it to finish or try cancelling again.",
-    githubRetryCancel: "Try cancelling again",
+    githubCancelFailedHint: "Sign-in may still be active.",
+    githubRetryCancel: "Try canceling again",
     githubCodeReady: "Code ready",
     githubWaiting: "Waiting for approval…",
     githubSlowDown: "Waiting for GitHub…",
@@ -106,10 +105,11 @@ const enGitHubConnections = {
     githubOpen: "Open github.com/login/device",
     githubCopyCode: "Copy code",
     githubAuthorizationFailed: "Couldn’t sign in to GitHub. Try again.",
-    githubExpired: "The one-time code expired. Connect again to request a new code.",
-    githubDenied: "GitHub sign-in was denied. Connect again when you’re ready.",
-    githubIncorrectCode: "GitHub rejected this device code. Connect again to request a new code.",
-    githubConnect: "Connect GitHub",
+    githubExpired:
+      "This one-time code is no longer active. Select Continue with GitHub to request a new code.",
+    githubDenied: "GitHub sign-in was denied. Select Continue with GitHub to start again.",
+    githubIncorrectCode:
+      "GitHub rejected the code for this sign-in. Select Continue with GitHub to request a new code.",
     githubConnectHint: "Authorize GitHub without pasting a long-lived credential into the browser.",
     githubPatFallback: "Personal access token",
     githubPatFallbackHint: "Use a fine-grained PAT only when browser authorization is unsuitable.",

@@ -35,22 +35,17 @@ export function sendFailure(
   });
 }
 
-export function sendFollowupAccessFailure(
-  error: SessionFollowupAccessError,
-  runId: string,
-  sentBeforeError = false,
-) {
+export function sendFollowupAccessFailure(error: SessionFollowupAccessError, runId: string) {
   return jsonResult({
     runId,
-    status: error.denial.phase === "admission" ? "forbidden" : "error",
+    status: "forbidden",
     error: error.message,
     followupAccess: error.denial,
-    ...(sentBeforeError ? { sentBeforeError: true } : {}),
   });
 }
 
 export function sendReplyResult(
-  receipt: { runId: string; sessionKey: string; watched?: boolean },
+  receipt: { runId: string; sessionKey: string },
   result: { replyText?: string; replyTruncated?: true; sourceReplyDelivered?: boolean },
 ) {
   const { replyText: reply, replyTruncated, sourceReplyDelivered } = result;
@@ -60,7 +55,7 @@ export function sendReplyResult(
       status: "no_reply" as const,
       message: sourceReplyDelivered
         ? "The target delivered its final reply directly to its source conversation. Do not resend."
-        : "No visible reply or pending delivery. Continue or retry if needed.",
+        : "The target finished its turn without a reply. It received the message; send a new one only if you still need an answer.",
     });
   }
   return jsonResult({

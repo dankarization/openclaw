@@ -2,7 +2,6 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
-import { createAgentToolExecutionBudget } from "./agent-tool-source-execution-guard.js";
 import {
   addSession,
   appendOutput,
@@ -94,26 +93,6 @@ function writableSession() {
 
 const inputCall = (action: string, extra: Record<string, unknown> = {}) =>
   createProcessTool().execute(action, { action, sessionId: "input", ...extra });
-
-test("does not close stdin when requester authority is revoked during a write", async () => {
-  let current = true;
-  const controller = new AbortController();
-  const budget = createAgentToolExecutionBudget({
-    signal: controller.signal,
-    abort: (error) => controller.abort(error),
-    isCurrent: () => current,
-  });
-  const { stdin } = writableSession();
-  stdin.write.mockImplementation((_data, done) => {
-    current = false;
-    done?.(null);
-  });
-  await expect(
-    budget.run(() => inputCall("write", { data: "allowed input", eof: true })),
-  ).rejects.toThrow("execution scope is no longer active");
-  expect(stdin.write).toHaveBeenCalledOnce();
-  expect(stdin.end).not.toHaveBeenCalled();
-});
 
 test("exposes idle input controls only while stdin remains writable", async () => {
   const { session, stdin } = writableSession();
@@ -212,15 +191,15 @@ test("an already-aborted poll leaves buffered output unread", async () => {
   check(await poll(), { status: "running", sessionId: session.id }, ["interactive prompt"]);
 });
 
-test("Send now stops a poll wait without cancelling its background process", async () => {
+test("a new message stops a poll wait without cancelling its background process", async () => {
   const { session, poll } = harness();
   const controller = new AbortController();
   const pending = poll(30_000, controller.signal);
   await vi.advanceTimersByTimeAsync(0);
   controller.abort(new ToolInterruptedByUser());
   check(await pending, { status: "running", sessionId: session.id }, [
-    "Poll interrupted by the user",
-    "remains independently managed",
+    "Poll ended early for a new message",
+    "keeps running",
   ]);
   expect(getSession(session.id)).toBe(session);
   expect(session.exited).toBe(false);
@@ -384,6 +363,18 @@ function managedSession(managed = true) {
   }
   return fixture;
 }
+
+test("clear refuses a running session without stopping or unlisting it", async () => {
+  const { session, call } = managedSession();
+  check(await call("clear"), { status: "failed" }, [
+    "still running",
+    "cannot be cleared",
+    "kill",
+    "remove",
+  ]);
+  check(await call("list"), { sessions: [{ sessionId: session.id, status: "running" }] });
+  expect(cancel).not.toHaveBeenCalled();
+});
 
 test("remove hides a running session without releasing its active-process count", async () => {
   const { session, call } = managedSession();

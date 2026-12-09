@@ -1,7 +1,6 @@
 /** Same-process custody for a followup's result across committed yield cohorts. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { raceWithTimeout } from "@openclaw/retry";
-import { SessionFollowupAccessError } from "../../../gateway/session-mutation-authorization-error.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   registerAgentEventLifecycleRotationHandler,
@@ -11,6 +10,7 @@ import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
+import { isSubagentCompletionCancelled } from "../registry/subagent-control-kill-intent.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { getFollowupCohortOwner, bindFollowupCohortOwner } from "./session-followup-cohort.js";
@@ -85,16 +85,11 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
   private acceptedExecution = false;
   private taking = false;
   private consumed = false;
-  private readonly revoked: () => void;
+  private readonly ended: () => void;
 
   private constructor(readonly request: FollowupRequest) {
     this.execution = { runId: request.runId, settled: createDeferredCore(), yielded: false };
-    this.revoked = () =>
-      this.close(
-        request.custody.signal.reason instanceof SessionFollowupAccessError
-          ? request.custody.signal.reason
-          : new Error("Followup completion authority was revoked."),
-      );
+    this.ended = () => this.close(new Error("Followup completion authority ended."));
     void this.result.promise.catch(() => {});
   }
 
@@ -103,9 +98,9 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
     assertAdmissionCurrent?.();
     const owner = new SessionFollowupCompletion(request);
     state.executions.set(request.runId, owner);
-    request.custody.signal.addEventListener("abort", owner.revoked, { once: true });
+    request.custody.signal.addEventListener("abort", owner.ended, { once: true });
     if (request.custody.signal.aborted) {
-      owner.revoked();
+      owner.ended();
     }
     try {
       owner.assertCurrent();
@@ -175,9 +170,10 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
   ): FollowupSuccessor {
     const cohort =
       this.cohort ?? (this.execution.runId === runId ? this.execution.admittedCohort : undefined);
+    // The settle wake offers the cohort's last partition; earlier partitions already settled.
     if (
       !cohort ||
-      cohort.entries.length !== entries.length ||
+      entries.length === 0 ||
       !entries.every((entry) =>
         cohort.entries.some((current) => isSameSubagentRunOwner(current, entry)),
       )
@@ -196,9 +192,7 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
             !entry ||
             getFollowupCohortOwner(entry) !== this ||
             entry.requesterSettleWake?.rearmGeneration !== cohort.generation ||
-            entry.killIntent ||
-            entry.killReconciliation ||
-            entry.suppressCompletionDelivery
+            isSubagentCompletionCancelled(entry)
           );
         })
       ) {
@@ -315,7 +309,7 @@ export class SessionFollowupCompletion implements FollowupCompletionOwner {
     const rejection = error ?? new Error("Followup completion custody ended.");
     materializeErrorStack(rejection);
     this.result.reject(rejection);
-    this.request.custody.signal.removeEventListener("abort", this.revoked);
+    this.request.custody.signal.removeEventListener("abort", this.ended);
     this.request.custody.release();
   }
 }

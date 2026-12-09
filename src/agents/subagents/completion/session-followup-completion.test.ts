@@ -32,6 +32,10 @@ beforeEach(() => {
         controller.signal.throwIfAborted();
         return run();
       },
+      runWithRequester: (run) => {
+        controller.signal.throwIfAborted();
+        return run();
+      },
     },
   });
   owner.markAccepted("first");
@@ -101,6 +105,19 @@ it.each(["replacement", "cleared wake", "cleared adopted wake"] as const)(
       expect(() => next.assertCurrent()).toThrow("completion cohort");
       expect(() => successor(published)).toThrow("completion cohort");
     }
+  },
+);
+
+it.each(["Gateway lifetime ended", "source authority ended"] as const)(
+  "reports a neutral completion end without inventing an access verdict: %s",
+  async (sourceReason) => {
+    const taken = owner.take();
+    const rejected = expect(taken).rejects.toThrow("Followup completion authority ended.");
+    controller.abort(new Error(sourceReason));
+    await rejected;
+    expect(owner.signal.reason).toBeInstanceOf(Error);
+    expect(owner.signal.reason).not.toHaveProperty("denial");
+    expect(release).toHaveBeenCalledOnce();
   },
 );
 
