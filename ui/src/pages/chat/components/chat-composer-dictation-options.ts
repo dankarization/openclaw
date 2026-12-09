@@ -10,15 +10,14 @@ export function createComposerDictationOptions(
   state: ChatComposerState,
   devicePicker: ComposerMicrophoneOwner,
   setError: (error: string | null) => void,
-  onTap?: () => void,
 ) {
   return {
     client: props.gatewayClient ?? null,
     sessionKey: props.sessionKey,
     draftKey: composerDraftKey(props),
     connected: props.connected,
-    enabled: props.composerHoldToRecord !== false,
-    dictationAvailable: devicePicker.dictationStatus === "ready",
+    enabled: true,
+    readDictationReady: devicePicker.readDictationReady,
     realtimeTalkActive: props.realtimeTalkActive === true,
     onCommit: (transcript: string, late?: true, preservePreview?: true) => {
       const target = state.composerTextarea;
@@ -69,15 +68,21 @@ export function createComposerDictationOptions(
           ? t("chat.composer.dictationInterruptedRecovery")
           : t("chat.composer.dictationStartRecovery");
       const error = `${message} ${recovery}`;
+      const notice = {};
       setError(error);
-      return () =>
+      state.dictationErrorNotice = notice;
+      return () => {
+        if (state.dictationErrorNotice !== notice) {
+          return;
+        }
+        state.dictationErrorNotice = undefined;
         state.updatePresentation((draft) => {
           if (draft.dictationError === error) {
             draft.dictationError = null;
           }
         });
+      };
     },
-    onDictationUnavailable: devicePicker.handleOpen,
-    onTap,
+    onOpenDictationSettings: devicePicker.canConfigure ? props.onOpenDictationSettings : undefined,
   };
 }
