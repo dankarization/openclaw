@@ -71,5 +71,5 @@ An earlier timing variant requested the second reset while the ordinary reply wa
 
 ## Limits
 
-- The fixture checks OpenClaw’s polling and HTTP behavior only. The Telegram Test Server userbot run requires a maintainer-approved isolated environment and a leased test identity under the [repository testing rules](https://github.com/openclaw/openclaw/blob/ef344b75bf661592110a520cadfd65159c43a5fa/.agents/skills/openclaw-testing/SKILL.md#L55-L67). That run is outstanding.
+- The fixture checks OpenClaw’s polling and HTTP behavior only. The Telegram Test Server userbot run requires a maintainer-approved isolated environment and a leased test identity under the [repository testing rules](https://github.com/openclaw/openclaw/blob/ef344b75bf661592110a520cadfd65159c43a5fa/.agents/skills/openclaw-testing/SKILL.md#L43-L54). That run is outstanding.
 - These checks cover the proposed naming policy. Approval of automatic changes to explicit names, storage of excerpts and the new public SDK surface remains a maintainer decision.
