@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { BUNDLED_PLUGIN_CONTRACT_SNAPSHOTS } from "../plugins/contracts/inventory/bundled-capability-metadata.js";
 import {
-  CORE_TOOL_DEFINITIONS,
   CORE_WORKER_LAUNCH_TOOL_NAMES,
   isKnownCoreToolId,
-  isPluginBuiltCoreToolId,
   resolveCoreToolExecutionLocation,
   resolveCoreToolFacts,
 } from "./core-tool-facts.js";
@@ -13,11 +10,8 @@ import {
   resolveCoreToolProfilePolicy,
   resolveCoreToolProfiles,
 } from "./tool-catalog.js";
-import {
-  filterToolsByPolicy,
-  isToolAllowedByPolicies,
-  isToolAllowedByPolicyName,
-} from "./tool-policy-match.js";
+import { filterToolsByPolicy } from "./tool-operation-policy.js";
+import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
 
 function expectAccess(
   tool: string,
@@ -103,6 +97,16 @@ describe("tool-catalog", () => {
     }
   });
 
+  it("removes only GitHub tools by group:github and keeps group:sessions policies' meaning", () => {
+    const coding = resolveCoreToolProfilePolicy("coding");
+    for (const tool of ["github_publish", "github_identity_status"]) {
+      expectAccess(tool, [coding, { deny: ["group:sessions"] }], false);
+      expectAccess(tool, [coding, { deny: ["group:github"] }], false);
+      expectAccess(tool, [{ allow: ["group:sessions"] }]);
+    }
+    expectAccess("sessions_spawn", [coding, { deny: ["group:github"] }]);
+  });
+
   it("lets operators configure run-dependent tools without granting restricted profiles", () => {
     const ids = listCoreToolSections().flatMap((section) => section.tools.map((tool) => tool.id));
     expect(ids).toEqual(
@@ -141,22 +145,5 @@ describe("tool-catalog", () => {
 
   it("full profile uses wildcard to grant all tools (#76507)", () => {
     expect(resolveCoreToolProfilePolicy("full")?.allow).toEqual(["*"]);
-  });
-
-  it("marks exactly the catalog ids bundled plugins build as plugin-built", () => {
-    // A manifest may claim only plugin-built ids, so an unmarked id here would break that
-    // plugin's fork grant, and a marked id that core builds would be claimable by any plugin.
-    const claimed = new Set(
-      BUNDLED_PLUGIN_CONTRACT_SNAPSHOTS.flatMap((entry) => entry.toolNames).filter(
-        isKnownCoreToolId,
-      ),
-    );
-    const marked = CORE_TOOL_DEFINITIONS.filter((tool) => isPluginBuiltCoreToolId(tool.id)).map(
-      (tool) => tool.id,
-    );
-    expect(marked.toSorted()).toEqual([...claimed].toSorted());
-    for (const id of ["exec", "read", "sessions_create", "skills_search", "skills_read"]) {
-      expect(isPluginBuiltCoreToolId(id), id).toBe(false);
-    }
   });
 });

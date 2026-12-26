@@ -76,7 +76,6 @@ it.for(["reject-new", "evict-oldest"] as const)(
     const a = await prepareGuard(store, "a");
     const b = await prepareGuard(store, "b-\ufffd");
     const foreign = holdForeignWriter(captureOpenClawStateWorkerContext({ env }));
-    // A real SQLite writer lock prevents the sibling write from settling.
     const writing = store.register("b-\ud800", "replacement");
     try {
       const denial = formattedReadDenial(store);
@@ -92,7 +91,6 @@ it.for(["reject-new", "evict-oldest"] as const)(
         expect(fresh.read()).toBe("independent");
         fresh.release();
       } else {
-        // A register that can evict another key still denies the whole namespace.
         expect(() => a.read()).toThrow("authority is unavailable");
       }
     } finally {
@@ -150,7 +148,6 @@ it("denies queued writes until postimage publication", async ({ state: { env } }
         try {
           current = guard.read();
         } catch (error) {
-          // A queue hold can outlive the individual worker admission.
           expect(error).toMatchObject({
             message: expect.stringContaining("reason=overlapping-publication-pending"),
           });
@@ -192,9 +189,7 @@ it("restores authority after unknown publications only from re-read committed st
   expect(denial).toContain("Wait for committed-state confirmation before continuing.");
   await store.register("session", "later");
   expect(await store.lookup("session")).toBe("later");
-  // A guard pinned before the indeterminate outcome never trusts its old row again.
   expect(() => guard.read()).toThrow("unavailable");
-  // A fresh guard re-reads committed state through the worker before regaining authority.
   const fresh = await prepareGuard(store, "session");
   expect(fresh.read()).toBe("later");
   expect(() => guard.read()).toThrow("unavailable");
@@ -230,7 +225,6 @@ it("preserves binding authority when a write is refused before dispatch", async 
         assertCurrent,
         createAdmission(operation) {
           const owner = createAdmission(operation);
-          // Revoke after publication is retained, before the broker can send the write.
           current = false;
           return owner;
         },
