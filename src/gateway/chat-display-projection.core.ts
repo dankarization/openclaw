@@ -69,6 +69,7 @@ import {
   shouldDropAssistantHistoryMessage,
 } from "./chat-display-projection.sanitize.js";
 import { stripEnvelopeFromMessages } from "./chat-sanitize.js";
+import { markSilentTurnActivity } from "./chat-turn-visibility.js";
 import type {
   CurrentUserProfileDisplay,
   CurrentUserProfileDisplayResolver,
@@ -91,7 +92,10 @@ export type ChatDisplayProjectionOptions = {
   activity?: false;
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
   resolveLinkedChannelSenderDisplay?: LinkedChannelSenderDisplayResolver;
+  /** Previous, already sanitized messages sent on this same HTTP stream. */
+  sentPrefix?: readonly unknown[];
   stripEnvelope?: boolean;
+  keepActivityFor?: ReadonlySet<string>;
   turnBoundaryPending?: PendingTurnBoundary;
   assistantErrorPending?: boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
@@ -650,11 +654,13 @@ export function projectChatDisplayMessagesWithState(
   options?.subagentCoordination?.assertCurrent?.();
   const recovery = createChatHistoryRecoveryProjection(options);
   const catalogDisplay = messages
-    .map((message) =>
-      projectLinkedChannelSenderDisplay(message, options?.resolveLinkedChannelSenderDisplay),
+    .map((message, index) =>
+      options?.sentPrefix?.[index] === message
+        ? message
+        : projectLinkedChannelSenderDisplay(message, options?.resolveLinkedChannelSenderDisplay),
     )
     .flatMap(projectPreservedCatalogMessageForDisplay);
-  recovery.append(catalogDisplay);
+  recovery.append(markSilentTurnActivity(catalogDisplay, options?.keepActivityFor));
   const recoveredErrors = recovery.result();
   const activity =
     options?.activity === false

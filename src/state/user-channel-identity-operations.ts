@@ -61,6 +61,20 @@ function unwrapIdentityResult<T>(result: UserChannelIdentityResult<T>, profileId
   throw new Error("Unsupported channel identity result");
 }
 
+export async function readLinkedChannelDisplays(
+  candidates: readonly UserChannelIdentityLink[],
+  options: IdentityOptions = {},
+) {
+  if (!candidates.length) {
+    return undefined;
+  }
+  const reply = await executeExistingOpenClawStateRead(options, {
+    type: "userProfiles.channelIdentity.displays",
+    candidates,
+  });
+  return reply?.displays;
+}
+
 export async function readCanonicalUserChannelIdentityProfileId(
   identity: UserChannelIdentity,
   options: IdentityOptions = {},

@@ -1,70 +1,71 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
-import type { UserChannelIdentity } from "../state/user-profiles.types.js";
+import type { readLinkedChannelDisplays } from "../state/user-channel-identity-operations.js";
+import type { UserChannelIdentityLink } from "../state/user-profiles.types.js";
 import {
   readLinkedChannelSenderCandidate,
-  requiresLinkedChannelSenderDisplayRead,
   type LinkedChannelSenderDisplay,
   type LinkedChannelSenderDisplayResolver,
 } from "./chat-display-projection.linked-senders.js";
-import {
-  resolveCurrentUserProfileDisplay,
-  type CurrentUserProfileDisplay,
-  type CurrentUserProfileDisplayResolver,
-} from "./current-user-profile-display.js";
+import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
 
 export type { LinkedChannelSenderDisplayResolver } from "./chat-display-projection.linked-senders.js";
 export type LinkedChannelSenderDisplayPreparation = (
   messages: readonly unknown[],
 ) => Promise<LinkedChannelSenderDisplayResolver>;
 
-/** A page-local presentation snapshot, never requester, ownership, or tool authority. */
-export async function prepareLinkedChannelSenderDisplay(
+type DisplayReadOptions = {
+  source?: Parameters<typeof readLinkedChannelDisplays>[1];
+  readDisplays?: typeof readLinkedChannelDisplays;
+};
+
+export type LinkedChannelDisplayFacts = Map<string, LinkedChannelSenderDisplay>;
+
+/** Page-local display facts. Never infer authorship from a channel label or an earlier projection. */
+export async function readLinkedChannelDisplayFacts(
   messages: readonly unknown[],
-  options: {
-    resolveDisplay?: CurrentUserProfileDisplayResolver;
-    readLink?: (identity: UserChannelIdentity) => string | undefined | Promise<string | undefined>;
-  } = {},
-): Promise<LinkedChannelSenderDisplayResolver> {
-  if (!messages.some(requiresLinkedChannelSenderDisplayRead)) {
-    return () => undefined;
+  options: DisplayReadOptions = {},
+): Promise<LinkedChannelDisplayFacts> {
+  const unique = new Map<string, UserChannelIdentityLink>();
+  for (const message of messages) {
+    const candidate = readLinkedChannelSenderCandidate(message);
+    if (candidate) {
+      unique.set(JSON.stringify(candidate), candidate);
+    }
   }
-  // History kernels receive this operation from their admitted caller; channel
-  // link storage is loaded only when that caller has not supplied its own reader.
-  const resolveDisplay = options.resolveDisplay ?? resolveCurrentUserProfileDisplay;
-  const readLink =
-    options.readLink ??
-    (await import("../state/user-channel-identity-operations.js"))
-      .readCanonicalUserChannelIdentityProfileId;
-  const profiles = new Map<string, CurrentUserProfileDisplay>();
-  const links = new Map<string, Promise<string | undefined>>();
-  const displays = new Map<string, LinkedChannelSenderDisplay>();
-  await Promise.all(
-    messages.map(async (message) => {
-      const candidate = readLinkedChannelSenderCandidate(message);
-      if (!candidate) {
-        return;
-      }
-      let display = profiles.get(candidate.profileId);
-      if (!display) {
-        display = resolveDisplay(candidate.profileId);
-        profiles.set(candidate.profileId, display);
-      }
-      if (display.kind !== "resolved" || display.profileId === GATEWAY_OWNER_PROFILE_ID) {
-        return;
-      }
-      const key = JSON.stringify(candidate.identity);
-      let linked = links.get(key);
-      if (!linked) {
-        linked = Promise.resolve(readLink(candidate.identity));
-        links.set(key, linked);
-      }
-      if ((await linked) === display.profileId) {
-        displays.set(JSON.stringify(candidate), display);
-      }
-    }),
-  );
+  const displays: LinkedChannelDisplayFacts = new Map();
+  if (!unique.size) {
+    return displays;
+  }
+  const read =
+    options.readDisplays ??
+    (await import("../state/user-channel-identity-operations.js")).readLinkedChannelDisplays;
+  const candidates = [...unique.values()];
+  const verified = await read(candidates, options.source);
+  for (const [index, profile] of verified ?? []) {
+    const candidate = candidates[index];
+    if (!candidate || profile.id === GATEWAY_OWNER_PROFILE_ID) {
+      continue;
+    }
+    const display = resolveCurrentUserProfileDisplay(candidate.profileId, () => profile);
+    if (display.kind === "resolved") {
+      displays.set(JSON.stringify(candidate), display);
+    }
+  }
+  return displays;
+}
+
+export function createLinkedChannelDisplayResolver(
+  displays: ReadonlyMap<string, LinkedChannelSenderDisplay>,
+): LinkedChannelSenderDisplayResolver {
   return (message) => {
     const candidate = readLinkedChannelSenderCandidate(message);
     return candidate ? displays.get(JSON.stringify(candidate)) : undefined;
   };
+}
+
+export async function prepareLinkedChannelSenderDisplay(
+  messages: readonly unknown[],
+  options: DisplayReadOptions = {},
+): Promise<LinkedChannelSenderDisplayResolver> {
+  return createLinkedChannelDisplayResolver(await readLinkedChannelDisplayFacts(messages, options));
 }

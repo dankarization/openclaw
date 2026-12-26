@@ -17,6 +17,8 @@ import type { LocalWorkspaceManifestInput } from "../gateway/worker-environments
 import type { WorkerPlacementConflictBinding } from "../gateway/worker-environments/placement-read-projection.types.js";
 import type { WorkspaceJournalReadCommand } from "../gateway/worker-environments/placement-workspace-journal.types.js";
 import type { DevicePairingReadCommand } from "../infra/device-pairing-read.types.js";
+import type { PostgresStatementBatch } from "../infra/diagnostic-process-types.js";
+import type { PostgresTrace } from "../infra/diagnostic-trace-propagation.js";
 import type { GatewayOwnerLeaseIdentity } from "../infra/gateway-owner-lease.types.js";
 import type { ConversationRef } from "../infra/outbound/session-binding.types.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -58,6 +60,7 @@ import type { UserBackgroundReadCommand } from "./user-background.types.js";
 import type { UserProfileAvatarReadCommand } from "./user-profiles-avatar.types.js";
 import type {
   UserChannelIdentitySelector,
+  UserChannelIdentityLink,
   CachedGitHubIdentityBinding,
 } from "./user-profiles.types.js";
 
@@ -85,6 +88,7 @@ export type OpenClawStateReadLocation = {
   expectedIdentity?: string;
   snapshotRoot?: string;
   postgresSnapshot?: string;
+  checkSnapshotRequirement?: true;
 };
 
 export type OpenClawStateReadAuthority = {
@@ -178,6 +182,10 @@ export type OpenClawStateReadCommand =
   | { type: "userProfiles.identity"; profileId: string }
   | UserBackgroundReadCommand
   | UserProfileAvatarReadCommand
+  | {
+      type: "userProfiles.channelIdentity.displays";
+      candidates: readonly UserChannelIdentityLink[];
+    }
   | { type: "userProfiles.channelIdentity.list"; profileId: string }
   | { type: "userProfiles.channelIdentity.resolve"; identity: UserChannelIdentitySelector }
   | ({ type: "userProfiles.githubIdentity.cached" } & CachedGitHubIdentityBinding)
@@ -254,6 +262,7 @@ export type OpenClawStateReadCommand =
       conflictBindings: readonly WorkerPlacementConflictBinding[];
     };
 export type OpenClawStateReadRequest = {
+  postgresTrace?: PostgresTrace;
   context: SqliteWorkerStateContext;
   databasePath: string;
   location: string;
@@ -261,6 +270,7 @@ export type OpenClawStateReadRequest = {
   expectedIdentity?: string;
   snapshotRoot?: string;
   postgresSnapshot?: string;
+  checkSnapshotRequirement?: true;
   exportPostgresSnapshot?: true;
   command: OpenClawStateReadCommand;
 };
@@ -293,6 +303,7 @@ export type OpenClawStateReadResult =
 export type OpenClawStateReadReply = (
   | ({ ok: true; sourceAdmitted: true } & OpenClawStateReadResult)
   | { ok: true; type: "admit" }
+  | { ok: true; type: "source.snapshotRequired" }
   | {
       ok: true;
       type: "agentDatabaseRegistry.read";
@@ -306,6 +317,7 @@ export type OpenClawStateReadReply = (
       error: OpenClawStateWorkerErrorPayload | undefined;
     }
 ) & {
+  postgres?: PostgresStatementBatch & { startedAt: number; durationMs: number };
   nativeCleanupFailure?: { error: OpenClawStateWorkerErrorPayload | undefined };
 };
 

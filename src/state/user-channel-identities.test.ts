@@ -24,6 +24,7 @@ import {
   listCanonicalUserChannelIdentities,
   prepareUserChannelIdentityAuthority,
   prepareUserProfileRoleAuthority,
+  readLinkedChannelDisplays,
   prepareUserProfileRolePolicyAuthority,
   prepareUserProfileSelectionAuthority,
   publishCanonicalUserChannelPolicy,
@@ -98,6 +99,36 @@ const identity: UserChannelIdentity = {
   accountId: "team-bot",
   senderId: "100000000000000001",
 };
+it("reads only matching display facts in one owner request and forgets a reassigned link", async () => {
+  const first = ensureProfileForEmail("first@example.test", options);
+  const second = ensureProfileForEmail("second@example.test", options);
+  const other = { ...identity, accountId: "other-bot" };
+  linkUserChannelIdentity(first.id, identity, options);
+  linkUserChannelIdentity(second.id, other, options);
+  const candidates = [
+    { profileId: first.id, identity },
+    { profileId: first.id, identity: other },
+    { profileId: second.id, identity: other },
+    { profileId: first.id, identity: { ...identity, channelId: "telegram" } },
+  ];
+  const read = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+  try {
+    const displays = await readLinkedChannelDisplays(candidates, options);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect([...(displays ?? [])].map(([index, profile]) => [index, profile.id])).toEqual([
+      [0, first.id],
+      [2, second.id],
+    ]);
+    expect(displays?.get(0)).not.toHaveProperty("emails");
+    expect(displays?.get(0)).not.toHaveProperty("providerLogins");
+  } finally {
+    read.mockRestore();
+  }
+  unlinkUserChannelIdentity(first.id, identity, options);
+  linkUserChannelIdentity(second.id, identity, options);
+  expect([...((await readLinkedChannelDisplays(candidates, options))?.keys() ?? [])]).toEqual([2]);
+});
+
 it("retains profile observers when a config reload republishes unchanged channel policy", async () => {
   const policyOptions = stateOptions("state/openclaw.sqlite");
   await withEnvAsync({ OPENCLAW_STATE_DIR: dirname(dirname(policyOptions.path)) }, async () => {

@@ -261,6 +261,7 @@ export class SessionHistorySseState {
         resolveCurrentUserProfileDisplay,
         resolveCronJobName,
         resolveLinkedChannelSenderDisplay,
+        sentPrefix: this.sentHistory.messages,
       },
     );
     subagentCoordination?.assertCurrent?.();
