@@ -478,6 +478,55 @@ suite.define(() => {
     }
   });
 
+  it("keeps a numbered thumbnail selectable when the browser rendition fails", async () => {
+    // Inline renditions use 960 px at this density, leaving 480 px for the lightbox.
+    const page = await newPage({ deviceScaleFactor: 2, reducedMotion: "reduce" });
+    const data = await reviewImageDataUrl(page);
+    const source = "media://inbound/failed-thumbnail.png";
+    const requests: URL[] = [];
+    const isFailedThumbnail = (url: URL) =>
+      url.searchParams.get("source") === source && url.searchParams.get("width") === "480";
+    await page.route("**/__openclaw__/assistant-media?**", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("meta") === "1") {
+        await route.fulfill({ json: mediaTicketPayload("thumbnail-fallback", 300_000) });
+        return;
+      }
+      if (url.searchParams.get("source") === source) {
+        requests.push(url);
+      }
+      await route.fulfill(
+        isFailedThumbnail(url)
+          ? { status: 503 }
+          : { contentType: "image/png", body: Buffer.from(data!.split(",")[1]!, "base64") },
+      );
+    });
+    const gateway = await installMockGateway(page, {
+      historyMessages: [
+        chatMessage("assistant", "MEDIA:media://inbound/retained.png\nMEDIA:" + source),
+      ],
+    });
+    await page.goto(suite.server.baseUrl + "chat");
+    await gateway.waitForRequest("sessions.messages.subscribe");
+    const previewResponse = page.waitForResponse((response) =>
+      isFailedThumbnail(new URL(response.url())),
+    );
+    await exactButton(page, "Open image retained.png").click();
+    const lightbox = page.locator("openclaw-image-lightbox");
+    const image = lightbox.locator(".stage .image");
+    await expectLoadedImage(image);
+    expect((await previewResponse).status()).toBe(503);
+    const thumbnail = exactButton(lightbox, "Show image 2: failed-thumbnail.png");
+    await polledText(thumbnail).toBe("2");
+    expect(await thumbnail.locator("img").count()).toBe(0);
+    expect(requests.every((url) => url.searchParams.get("variant") === "thumbnail")).toBe(true);
+
+    await thumbnail.click();
+    await polledAttribute(image, "alt").toBe("failed-thumbnail.png");
+    await expectLoadedImage(image);
+    await counterValue(lightbox.locator(".gallery-counter")).toBe("2 / 2");
+  });
+
   it.each([1440, 390])(
     "keeps failed image selection clear of thumbnails at %s px",
     async (width) => {

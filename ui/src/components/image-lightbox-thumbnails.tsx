@@ -106,8 +106,21 @@ function ThumbnailImage(props: { item: Thumbnail; position: number }) {
       }}
     >
       <Loading fallback={props.position}>
-        <Show when={preview()} fallback={props.position}>
-          {(item) => <img src={item().src} alt="" decoding="async" referrerpolicy="no-referrer" />}
+        <Show when={preview()} keyed fallback={props.position}>
+          {(item) => {
+            const [failed, setFailed] = createSignal(false);
+            return (
+              <Show when={!failed()} fallback={props.position}>
+                <img
+                  src={item.src}
+                  alt=""
+                  decoding="async"
+                  referrerpolicy="no-referrer"
+                  onError={() => setFailed(true)}
+                />
+              </Show>
+            );
+          }}
         </Show>
       </Loading>
     </span>
