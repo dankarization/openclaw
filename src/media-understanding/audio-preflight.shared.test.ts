@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../config/types.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { transcribeFirstAudio } from "./audio-preflight.js";
+import { transcribeAudioAttachments, transcribeFirstAudio } from "./audio-preflight.js";
 import { createSafeAudioFixtureBuffer } from "./runner.test-utils.js";
 
 const transcript = "Alice and Bob, please respond.";
@@ -149,6 +149,36 @@ unixTest("rechecks each account's scope before any cached result", async () => {
     expect(await invoke(0)).toBe(transcript);
     expect(await invoke(1, { SessionKey: "blocked:bob" })).toBeUndefined();
     expect(await calls()).toBe(1);
+  });
+});
+
+unixTest(
+  "still rejects too-small audio and non-audio attachments after a cached result",
+  async () => {
+    await withAccounts(async ({ contexts, invoke, calls }) => {
+      expect(await invoke(0)).toBe(transcript);
+      await fs.writeFile(contexts[1]!.media![0]!.path!, Buffer.alloc(100));
+      expect(await invoke(1)).toBeUndefined();
+      expect(
+        await invoke(1, {
+          media: [
+            {
+              path: path.join(path.dirname(contexts[1]!.media![0]!.path!), "image.png"),
+              contentType: "image/png",
+            },
+          ],
+        }),
+      ).toBeUndefined();
+      expect(await calls()).toBe(1);
+    });
+  },
+);
+
+unixTest("does not share first-audio preflight results with full audio processing", async () => {
+  await withAccounts(async ({ contexts, cfg, invoke, calls }) => {
+    expect(await invoke(0)).toBe(transcript);
+    expect(await transcribeAudioAttachments({ ctx: contexts[1]!, cfg })).toBe(transcript);
+    expect(await calls()).toBe(2);
   });
 });
 

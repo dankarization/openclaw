@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -45,7 +46,7 @@ import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { runExec } from "../process/exec.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { assertRuntimeMediaRequestSecretOwnerAvailable } from "../secrets/runtime-media-secret-owner.js";
-import { MediaAttachmentCache } from "./attachments.cache.js";
+import { maxBytesError, MediaAttachmentCache } from "./attachments.cache.js";
 import {
   audioTranscriptionFingerprint,
   shareAudioTranscription,
@@ -65,17 +66,25 @@ import {
 import {
   assertMediaExecutionCurrent,
   executeProviderRequest,
+  resolveAudioModelBearerEntry,
+  resolveMediaRequestHeaders,
+  type ResolveModelBearerToken,
   resolveProviderExecutionAuth,
   resolveProviderRequestContext,
   type MediaExecutionContext,
 } from "./provider-execution.js";
 import { getMediaUnderstandingProvider, normalizeMediaProviderId } from "./provider-registry.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
-import { resolveCliModelEntry, resolveEntryRunOptions } from "./resolve.js";
+import {
+  resolveCliModelEntry,
+  resolveEntryRunOptions,
+  type ResolveImageModelRequest,
+  resolveImageRequestEndpoint,
+} from "./resolve.js";
 import { isTranscriptArtifactText } from "./transcription-text.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
-function trimOutput(text: string, maxChars?: number): string {
+export function trimOutput(text: string, maxChars?: number): string {
   const trimmed = text.trim();
   if (!maxChars || trimmed.length <= maxChars) {
     return trimmed;
@@ -86,37 +95,46 @@ function trimOutput(text: string, maxChars?: number): string {
 type ProviderQuery = Record<string, string | number | boolean | string[]>;
 
 function resolveProviderQuery(
-  params: Pick<Parameters<typeof runProviderEntry>[0], "config" | "entry"> & {
+  params: Pick<Parameters<typeof runProviderEntry>[0], "config" | "entry" | "request"> & {
     providerId: string;
   },
 ): ProviderQuery | undefined {
   const { providerId, config, entry } = params;
   const query: ProviderQuery = {};
-  for (const [key, value] of Object.entries({
-    ...config?.providerOptions?.[providerId],
-    ...entry.providerOptions?.[providerId],
-  })) {
-    if (value !== undefined) {
-      // Preserve assignment semantics for prototype-named query keys.
-      query[key] = value;
+  const layers = [config?.providerOptions?.[providerId], entry.providerOptions?.[providerId]];
+  for (const options of layers) {
+    if (!options) {
+      continue;
     }
-  }
-  if (providerId === "deepgram") {
-    for (const [input, output] of [
-      ["detectLanguage", "detect_language"],
-      ["smartFormat", "smart_format"],
-    ] as const) {
-      const value = query[input];
+    for (const [key, value] of Object.entries(options)) {
       if (value !== undefined) {
-        query[output] = value;
-        delete query[input];
+        query[key] = value;
       }
     }
+    if (providerId === "deepgram") {
+      for (const [input, output] of [
+        ["detectLanguage", "detect_language"],
+        ["smartFormat", "smart_format"],
+      ] as const) {
+        const value = options[input];
+        if (value !== undefined) {
+          query[output] = value;
+          delete query[input];
+        }
+      }
+    }
+  }
+  if (providerId === "deepgram" && params.request?.modelOverride) {
+    delete query.model;
+  }
+  if (providerId === "deepgram" && params.request?.language?.trim()) {
+    delete query.detect_language;
+    delete query.language;
+    delete query.language_hint;
   }
   return Object.keys(query).length > 0 ? query : undefined;
 }
 
-/** Builds the normalized decision record for one provider or CLI model attempt. */
 export function buildModelDecision(params: {
   entry: MediaUnderstandingModelConfig;
   entryType: "provider" | "cli";
@@ -151,7 +169,12 @@ export function buildModelDecision(params: {
   };
 }
 
-export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language">;
+export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language"> & {
+  modelOverride?: ProviderModelRef;
+  timeoutMs?: number;
+  resolveModelRequest?: ResolveImageModelRequest;
+  resolveModelBearerToken?: ResolveModelBearerToken;
+};
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
   if (params.size >= MIN_AUDIO_FILE_BYTES) {
@@ -168,7 +191,6 @@ function formatMissingProviderHint(providerId: string): string {
   if (!trimmed) {
     return "";
   }
-  // Channel-only and non-media providers must not receive media-plugin install hints.
   const providerEntry = listOfficialExternalProviderCatalogEntries().find((entry) => {
     const manifest = getOfficialExternalPluginCatalogManifest(entry);
     const mediaProviders = manifest?.contracts?.mediaUnderstandingProviders ?? [];
@@ -196,6 +218,7 @@ export async function runProviderEntry(params: {
   providerRegistry: Map<string, MediaUnderstandingProvider>;
   assertCurrent?: () => void;
   config?: MediaUnderstandingConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
   request?: MediaRequestOverrides;
   execution?: MediaExecutionContext;
@@ -212,8 +235,35 @@ export async function runProviderEntry(params: {
   if (params.secretOwnerId) {
     assertSecretOwnerAvailable("capability", params.secretOwnerId);
   }
-  const { maxBytes, maxChars, timeoutMs, prompt, hasConfiguredPrompt } =
+  const { maxBytes, maxChars, timeoutMs, prompt, hasExplicitPrompt } =
     resolveEntryRunOptions(params);
+
+  const sectionRequest = params.config?.request;
+  const resolveSectionRequest = async () => {
+    if (!sectionRequest || !params.request?.resolveModelRequest) {
+      return params.config;
+    }
+    const entryHeaders = new Set(
+      Object.keys(entry.request?.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    const headerNames = Object.keys(
+      resolveMediaRequestHeaders(
+        entry.request?.auth ?? sectionRequest.auth,
+        sectionRequest.headers,
+      ) ?? {},
+    ).filter((name) => !entryHeaders.has(name.toLowerCase()));
+    const useBearer = !entry.request?.auth && sectionRequest.auth?.mode === "authorization-bearer";
+    const useHeader = !entry.request?.auth && sectionRequest.auth?.mode === "header";
+    return {
+      ...params.config,
+      request: await params.request.resolveModelRequest(
+        { request: sectionRequest },
+        headerNames,
+        useBearer,
+        useHeader,
+      ),
+    };
+  };
 
   if (capability === "image") {
     if (!params.agentDir) {
@@ -251,21 +301,23 @@ export async function runProviderEntry(params: {
       });
     } catch (error) {
       if (error instanceof ImageOptimizationLimitError) {
-        throw new MediaUnderstandingSkipError(
-          "maxBytes",
-          `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${error.maxBytes}`,
-        );
+        throw maxBytesError({ attachmentIndex: params.attachmentIndex, maxBytes: error.maxBytes });
       }
       throw error;
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
     const imageInput = {
+      requestEndpoint: await resolveImageRequestEndpoint(
+        params.config,
+        entry,
+        params.request?.resolveModelRequest,
+      ),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
       mime: optimizedMedia.mime,
       model: modelId,
       provider: requestProviderId,
-      prompt: params.request?.prompt ?? prompt,
+      prompt,
       timeoutMs,
       signal: params.execution?.signal,
       profile: entry.profile,
@@ -296,9 +348,24 @@ export async function runProviderEntry(params: {
     );
   }
 
-  // Resolve proxy-aware fetch from env vars (HTTPS_PROXY, HTTP_PROXY, etc.)
-  // so provider HTTP calls are routed through the proxy when configured.
   const fetchFn = resolveProxyFetchFromEnv();
+  const resolveEntryRequest = async () =>
+    params.request?.resolveModelRequest && entry.request
+      ? {
+          ...entry,
+          request: await params.request.resolveModelRequest(
+            entry,
+            Object.keys(
+              resolveMediaRequestHeaders(
+                entry.request.auth ?? sectionRequest?.auth,
+                entry.request.headers,
+              ) ?? {},
+            ),
+            capability !== "audio" && entry.request.auth?.mode === "authorization-bearer",
+            entry.request.auth?.mode === "header",
+          ),
+        }
+      : entry;
 
   if (capability === "audio") {
     if (!provider.transcribeAudio && !provider.transcribeAudioWithContext) {
@@ -312,10 +379,16 @@ export async function runProviderEntry(params: {
     });
     assertMinAudioSize({ size: media.size, attachmentIndex: params.attachmentIndex });
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
-    // STT prompts are spelling/context hints; injected instructions can be echoed on silence.
-    const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
+    const audioPrompt = hasExplicitPrompt ? prompt : undefined;
+    const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
+      await resolveEntryRequest(),
+      params.configuredModelIndex,
+      params.request?.resolveModelBearerToken,
+    );
     const transport = resolveProviderRequestContext({
       ...params,
+      config: await resolveSectionRequest(),
+      entry: requestEntry,
       providerId,
     });
     const providerQuery = resolveProviderQuery({
@@ -372,6 +445,7 @@ export async function runProviderEntry(params: {
       );
       const auth = await resolveProviderExecutionAuth({
         ...params,
+        entry: authEntry,
         providerId,
         provider,
       });
@@ -426,6 +500,8 @@ export async function runProviderEntry(params: {
   });
   const { baseUrl, headers, request } = resolveProviderRequestContext({
     ...params,
+    config: await resolveSectionRequest(),
+    entry: await resolveEntryRequest(),
     providerId,
   });
   const model =
@@ -471,7 +547,12 @@ async function runUnsharedCliEntry(
   params: Pick<
     Parameters<typeof runProviderEntry>[0],
     "capability" | "entry" | "cfg" | "cache" | "config" | "request" | "assertCurrent" | "execution"
-  > & { ctx: MsgContext; attachment: MediaAttachment; automaticAudio?: boolean },
+  > & {
+    ctx: MsgContext;
+    attachment: MediaAttachment;
+    automaticAudio?: boolean;
+    sharePreflightAudio?: boolean;
+  },
   pinnedAudio?: { bytes: Buffer; env: NodeJS.ProcessEnv; cwd: string },
 ): Promise<MediaUnderstandingOutput | null> {
   assertMediaExecutionCurrent(params.execution);
@@ -540,7 +621,7 @@ async function runUnsharedCliEntry(
       mediaPath,
       outputDir,
       outputBase,
-      prompt: params.request?.prompt ?? prompt,
+      prompt,
       language: capability === "audio" ? language : undefined,
       maxChars,
     });
@@ -613,6 +694,7 @@ export async function runCliEntry(
   if (
     params.capability !== "audio" ||
     !params.automaticAudio ||
+    !params.sharePreflightAudio ||
     params.assertCurrent ||
     params.execution ||
     captureGuardedFetchRequestAuthority() ||
@@ -642,9 +724,13 @@ export async function runCliEntry(
   }
   const env = { ...process.env };
   const cwd = process.cwd();
-  // Discovery already selected the executable. Preserve its filesystem walk:
-  // path.resolve/join would collapse symlink/.. and could choose a different file.
-  const executable = path.isAbsolute(command) ? command : `${cwd}${path.sep}${command}`;
+  // A script interpreter can collapse symlink/.. before opening its entrypoint.
+  // Walk the directory first, preserving the selected CLI name (including a final symlink).
+  const discovered = path.isAbsolute(command) ? command : `${cwd}${path.sep}${command}`;
+  const executable =
+    process.platform !== "win32" && discovered.split("/").includes("..")
+      ? path.join(await fs.realpath(path.dirname(discovered)), path.basename(discovered))
+      : discovered;
   const executableStat = await fs.stat(executable);
   const { maxBytes, maxChars, timeoutMs, prompt } = resolveEntryRunOptions(params);
   // Every account performs its own bounded, policy-checked read. The owner
@@ -659,7 +745,7 @@ export async function runCliEntry(
     mediaPath: "<shared-audio>",
     outputDir: "<shared-output>",
     outputBase: "<shared-output-base>",
-    prompt: params.request?.prompt ?? prompt,
+    prompt,
     language: params.request?.language ?? params.entry.language ?? params.config?.language,
     maxChars,
   });

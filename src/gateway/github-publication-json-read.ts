@@ -1,9 +1,10 @@
+import { createGitHubPublicationReadEnvironment } from "./github-publication-command-env.js";
+import { isGitHubPublicationRejection } from "./github-publication-failure.js";
 import {
   githubPublicationApiArgs,
   runPublicationCommand,
 } from "./github-publication-git-transport.js";
 
-/** Native transport/response failure, distinct from a caller or source authority refusal. */
 export class GitHubPublicationReadUnavailableError extends Error {}
 
 export function createGitHubPublicationJsonReader(params: {
@@ -14,13 +15,19 @@ export function createGitHubPublicationJsonReader(params: {
   requireSuccess: boolean;
 }) {
   const { host, env, assertCurrent, unavailable, requireSuccess } = params;
+  const prepareEnv = createGitHubPublicationReadEnvironment(env);
   const readFailure = () => {
     const cause = unavailable();
     return new GitHubPublicationReadUnavailableError(cause.message, { cause });
   };
   return async (
     endpoint: string,
-    query?: { query?: string; variables?: Record<string, unknown>; jq?: string },
+    query?: {
+      query?: string;
+      variables?: Record<string, unknown>;
+      jq?: string;
+      requireResponse?: boolean;
+    },
   ): Promise<unknown> => {
     assertCurrent();
     const response = await runPublicationCommand(
@@ -29,7 +36,7 @@ export function createGitHubPublicationJsonReader(params: {
         ...(query?.jq ? ["--jq", query.jq] : []),
       ],
       {
-        env,
+        prepareEnv,
         ...(query?.query
           ? { input: JSON.stringify({ query: query.query, variables: query.variables }) }
           : {}),
@@ -40,8 +47,11 @@ export function createGitHubPublicationJsonReader(params: {
       throw readFailure();
     });
     assertCurrent();
-    if (response.code !== 0) {
-      if (requireSuccess) {
+    if (response.code !== 0 || response.error) {
+      if (
+        requireSuccess ||
+        (query?.requireResponse && !isGitHubPublicationRejection(response.stderr.toString("utf8")))
+      ) {
         throw readFailure();
       }
       return undefined;
