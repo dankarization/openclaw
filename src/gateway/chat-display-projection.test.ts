@@ -467,6 +467,16 @@ it("requires exact attestation and historical requester agreement for channel pr
     });
   const messages = [
     row(),
+    row({
+      requesterOrigin: {
+        ...origin,
+        operatorProfileId: "gateway-owner",
+        delegatedCreatorProfileId: "old-profile",
+      },
+    }),
+    row({ requesterOrigin: { ...origin, delegatedCreatorProfileId: null } }),
+    row({ requesterOrigin: { ...origin, delegatedCreatorProfileId: "other" } }),
+    row({ senderIdentity: { ...identity, senderKind: "unknown" } }),
     row({ requesterOrigin: { ...origin, operatorProfileId: "other" } }),
     row({ requesterOrigin: undefined }),
     row({ senderIdentity: { ...identity, accountId: "other" } }),
@@ -498,7 +508,12 @@ it("requires exact attestation and historical requester agreement for channel pr
       senderProfileAvatarUrl: "/api/users/canonical/avatar?v=1",
     },
   });
-  for (const message of result.slice(1)) {
+  expect(result[1]?.["__openclaw"]).toMatchObject({
+    senderIdentity: identity,
+    senderDisplayProfileId: "canonical",
+    senderDisplayName: "Current name",
+  });
+  for (const message of result.slice(2)) {
     expect(message["__openclaw"]).not.toHaveProperty("senderDisplayProfileId");
     expect(message["__openclaw"]).not.toHaveProperty("senderDisplayName");
   }
