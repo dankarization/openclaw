@@ -117,6 +117,27 @@ it.each([false, true])(
   },
 );
 
+it("rejects a conflicting plugin policy when an alias could reactivate it", async () => {
+  const context = fixture(
+    {
+      plugins: {
+        entries: {
+          "google-gemini-cli": {
+            hooks: { allowPromptInjection: false, allowPromptModification: true },
+          },
+          google: { enabled: true },
+        },
+      },
+    },
+    { pluginValidation: "core-only" },
+  );
+  const snapshot = await readSnapshot(context);
+  expect(snapshot.valid).toBe(false);
+  expect(snapshot.warnings.some((issue) => issue.errorCode === "PLUGIN_POLICY_QUARANTINED")).toBe(
+    false,
+  );
+});
+
 it("does not hide malformed plugin enablement behind a permission quarantine", async () => {
   const context = fixture(
     {
@@ -287,7 +308,6 @@ it.each([
   {
     mode: "full",
     config: { skills: { workshop: { approvalPolicy: "pending" } } },
-    // The whole core key is retired; its settings moved to the skill-workshop plugin.
     issue: { path: "skills", message: expect.stringContaining("workshop") },
     legacy: "skills.workshop.approvalPolicy",
     spy: () => vi.spyOn(doctorLegacy, "findDoctorLegacyConfigIssues"),
@@ -326,7 +346,7 @@ it("keeps best-effort core-only materialization independent of plugin metadata",
     configDiagnostics: null,
     config: {
       models: { providers: { "fixture-external": { baseUrl: provider.baseUrl } } },
-      agents: { defaults: { compaction: { mode: "safeguard" } } },
+      messages: { ackReactionScope: "group-mentions" },
     },
   });
   expect(discovery.mock.calls.length).toBe(0);

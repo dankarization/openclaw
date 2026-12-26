@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConfigValidationIssue } from "../config/types.openclaw.js";
+import { normalizePluginId } from "./plugin-policy-id.js";
 
 const PLUGIN_POLICY_QUARANTINED = "PLUGIN_POLICY_QUARANTINED";
 
@@ -21,10 +22,16 @@ export function projectPluginPolicyQuarantine(raw: unknown): {
   if (!isRecord(raw) || !isRecord(raw.plugins) || !isRecord(raw.plugins.entries)) {
     return { config: raw, warnings: [] };
   }
+  const counts = new Map<string, number>();
+  for (const id of Object.keys(raw.plugins.entries)) {
+    const normalized = normalizePluginId(id);
+    counts.set(normalized, (counts.get(normalized) ?? 0) + 1);
+  }
   let entries: Record<string, unknown> | undefined;
   const warnings: ConfigValidationIssue[] = [];
   for (const [id, entry] of Object.entries(raw.plugins.entries)) {
     if (
+      (counts.get(normalizePluginId(id)) ?? 0) > 1 ||
       !isRecord(entry) ||
       (entry.enabled !== undefined && typeof entry.enabled !== "boolean") ||
       !isRecord(entry.hooks) ||

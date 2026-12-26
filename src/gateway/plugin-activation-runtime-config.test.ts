@@ -49,10 +49,16 @@ it.each([true, false])(
   (enabled) => {
     const runtimeConfig: OpenClawConfig = {
       channels: { telegram: { enabled: !enabled, botToken: "runtime-token" } },
-      plugins: { entries: { keep: { enabled: true, config: { runtimeOnly: 1 } } } },
+      plugins: {
+        allow: ["keep", "memory-core"],
+        entries: {
+          keep: { enabled: true, config: { runtimeOnly: 1 } },
+          runtimeOnly: { enabled: true },
+        },
+      },
     };
     const sourceConfig: OpenClawConfig = {
-      plugins: { entries: { keep: { enabled: true } } },
+      plugins: { allow: ["keep"], entries: { keep: { enabled: true } } },
     };
     const activation = {
       manifestRegistry: { plugins: [] } as never,
@@ -61,7 +67,7 @@ it.each([true, false])(
     };
     autoEnable({
       channels: { telegram: { enabled, botToken: "stale-source-token" } },
-      plugins: { entries: { keep: { enabled }, added: { enabled: true } } },
+      plugins: { allow: ["keep"], entries: { keep: { enabled }, added: { enabled: true } } },
     });
 
     const result = resolveGatewayStartupPluginActivationConfig({
@@ -77,7 +83,12 @@ it.each([true, false])(
     expect(result).toEqual({
       channels: { telegram: { enabled, botToken: "runtime-token" } },
       plugins: {
-        entries: { keep: { enabled, config: { runtimeOnly: 1 } }, added: { enabled: true } },
+        allow: ["keep"],
+        entries: {
+          keep: { enabled, config: { runtimeOnly: 1 } },
+          runtimeOnly: { enabled: true },
+          added: { enabled: true },
+        },
       },
     });
   },

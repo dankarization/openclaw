@@ -1,4 +1,3 @@
-// Carries activation enablement into runtime config without copying stale state.
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -6,10 +5,6 @@ import { hasConflictingPluginPromptPolicy } from "../plugins/config-policy-quara
 import type { PluginDiscoveryResult } from "../plugins/discovery.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { isRecord } from "../utils.js";
-
-// Activation config carries only operator-controlled enable/allow surfaces into
-// runtime config. Other runtime fields stay canonical to avoid stale activation
-// state overriding live config reloads.
 
 function mergeEnabledEntries(
   runtimeValue: unknown,
@@ -38,7 +33,6 @@ function mergeEnabledEntries(
   return nextEntries;
 }
 
-/** Merges plugin/channel activation enablement into the runtime config shape. */
 export function mergeActivationSectionsIntoRuntimeConfig(params: {
   runtimeConfig: OpenClawConfig;
   activationConfig: OpenClawConfig;
@@ -71,7 +65,6 @@ export function mergeActivationSectionsIntoRuntimeConfig(params: {
   };
 }
 
-/** Startup and drift checks share reload's source activation, retaining runtime defaults. */
 export function resolveGatewayStartupPluginActivationConfig(params: {
   runtimeConfig: OpenClawConfig;
   activationSourceConfig: OpenClawConfig;
@@ -92,7 +85,6 @@ export function resolveGatewayStartupPluginActivationConfig(params: {
   });
 }
 
-/** Re-derives source-owned plugin activation for a reload candidate. */
 export function resolveGatewayReloadPluginActivationCandidate(params: {
   sourceConfig: OpenClawConfig;
   env: NodeJS.ProcessEnv;

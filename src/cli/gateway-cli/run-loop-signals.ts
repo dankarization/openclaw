@@ -19,7 +19,6 @@ import type {
 } from "./run-loop-request.js";
 import type { GatewayUpdateSuccessor } from "./update-successor.js";
 
-/** Owns signal capture, ordered consumption and settlement for one run loop. */
 export function createGatewayRunSignals(params: {
   lifecycle: Pick<
     typeof import("./lifecycle.runtime.js"),
@@ -43,6 +42,7 @@ export function createGatewayRunSignals(params: {
   isRuntimeResetPending: () => boolean;
   isShuttingDown: () => boolean;
   getExternalRestartOwner: () => GatewaySuspendHandoffOwner | undefined;
+  publishExternalRestartReceipt: () => Promise<void>;
   getTerminalHostedStop: () => ReturnType<typeof createGatewayHostLifecycle> | undefined;
   updateSuccessor: Pick<GatewayUpdateSuccessor, "stop" | "stopRequested">;
   beforeRestart?: () => Promise<void>;
@@ -85,14 +85,13 @@ export function createGatewayRunSignals(params: {
       await signalSettlement;
     }
     if (sealStore) {
-      // Captured signals wait for close to settle before reacquiring this file.
       sealSignalStore();
     }
   };
   const enqueueSignal = (
     readIntent: boolean,
     handle: (intent: GatewayRestartIntent | null, acceptedAtMs: number) => void | Promise<void>,
-    failed: (error: unknown, acceptedAtMs: number) => void | Promise<void>,
+    failed: (error: unknown, acceptedAtMs: number, timedOut: boolean) => void | Promise<void>,
   ) => {
     const iteration = params.getIteration();
     const acceptedAtMs = performance.now();
@@ -146,8 +145,6 @@ export function createGatewayRunSignals(params: {
       // intent-read deadline on an asynchronous restart preflight.
       return { handled: handle(restartIntent, acceptedAtMs) };
     };
-    // Intent metadata must not spend the shutdown budget or prevent resume markers.
-    // Native writes still settle with their owner; abort refuses any late consumption.
     const timeoutMs = Math.min(1_000, params.timeoutMs);
     const previousSettlement = signalSettlement;
     const handled = raceWithTimeout(
@@ -165,11 +162,9 @@ export function createGatewayRunSignals(params: {
       .then((result) => result?.handled)
       .catch(async (error: unknown) => {
         if (isCurrent()) {
-          await failed(error, acceptedAtMs);
+          await failed(error, acceptedAtMs, controller.signal.aborted);
         }
       });
-    // A later signal can time out waiting for preflight and request a stop.
-    // Keep its predecessor joined so server cleanup cannot close resources still in use.
     const settled = previousSettlement
       ? Promise.all([previousSettlement, handled]).then(() => {})
       : handled;
@@ -182,16 +177,12 @@ export function createGatewayRunSignals(params: {
       }
     });
   };
-  // In-process emitters can retire their async scope during shutdown. The loop
-  // owns signal consumption and restart, including the next state-lock acquisition.
   const onSigterm = AsyncLocalStorage.bind(() => {
     if (!signalsActive || params.isTerminal()) {
       return;
     }
     const terminalHostedStop = params.getTerminalHostedStop();
     if (terminalHostedStop) {
-      // Kernel cleanup is already joined. A native stop signal belongs to this
-      // terminal continuation, not to restart-intent storage in the closed kernel.
       terminalHostedStop.notifyStopSignal();
       return;
     }
@@ -214,8 +205,6 @@ export function createGatewayRunSignals(params: {
       return;
     }
     if (params.isShuttingDown() && !params.getRequest()?.foregroundUpdate) {
-      // Only a foreground updater's first SIGTERM can carry another restart intent.
-      // Ordinary shutdown owns the sealed store; in-place restart stops directly.
       request("stop", "SIGTERM");
       return;
     }
@@ -229,7 +218,6 @@ export function createGatewayRunSignals(params: {
     enqueueSignal(
       true,
       (restartIntent, acceptedAtMs) => {
-        // SIGTERM hands replacement to the caller (e.g. systemctl restart).
         request(
           restartIntent ? "external-restart" : "stop",
           "SIGTERM",
@@ -248,25 +236,27 @@ export function createGatewayRunSignals(params: {
       },
     );
   });
-  const onSigint = AsyncLocalStorage.bind(() => {
+  const onStopSignal = AsyncLocalStorage.bind((signal: "SIGINT" | "SIGHUP") => {
     if (!signalsActive || params.isTerminal()) {
       return;
     }
-    observeSignal("SIGINT");
+    observeSignal(signal);
     if (params.isForcedExitStarted()) {
-      request("stop", "SIGINT");
+      request("stop", signal);
       return;
     }
     enqueueSignal(
       false,
       (_intent, acceptedAtMs) =>
-        request("stop", "SIGINT", undefined, undefined, undefined, { acceptedAtMs }),
+        request("stop", signal, undefined, undefined, undefined, { acceptedAtMs }),
       (error, acceptedAtMs) => {
-        gatewayLog.error(`failed to handle SIGINT: ${formatErrorMessage(error)}`);
-        request("stop", "SIGINT", undefined, undefined, undefined, { acceptedAtMs });
+        gatewayLog.error(`failed to handle ${signal}: ${formatErrorMessage(error)}`);
+        request("stop", signal, undefined, undefined, undefined, { acceptedAtMs });
       },
     );
   });
+  const onSigint = () => onStopSignal("SIGINT");
+  const onSighup = () => onStopSignal("SIGHUP");
   const restartSignalFailed = (err: unknown, releaseToken = true) => {
     gatewayLog.error(`SIGUSR2 handler failed: ${formatErrorMessage(err)}`);
     if (!releaseToken) {
@@ -274,15 +264,11 @@ export function createGatewayRunSignals(params: {
     }
     try {
       eagerLifecycleRuntime.markGatewayRestartHandled();
-    } catch {
-      // Token recovery must not prevent admission recovery.
-    }
+    } catch {}
     if (!updateSuccessor.stopRequested) {
       try {
         eagerLifecycleRuntime.rollbackGatewayRestartSignalAdmission();
-      } catch {
-        // Keep admission recovery independent from restart-token recovery.
-      }
+      } catch {}
     }
   };
   const onRestartSignal = AsyncLocalStorage.bind(() => {
@@ -294,8 +280,6 @@ export function createGatewayRunSignals(params: {
       return;
     }
     try {
-      // Capture this emitted cycle before yielding; a later signal owns a later
-      // token and must not be consumed by this continuation.
       const authorized = eagerLifecycleRuntime.consumeGatewayRestartAuthorization();
       const localIntent = authorized ? eagerLifecycleRuntime.consumeGatewayRestartIntent() : null;
       const reason = eagerLifecycleRuntime.peekGatewayRestartReason();
@@ -328,9 +312,17 @@ export function createGatewayRunSignals(params: {
             gatewayLog.info("received SIGUSR2 during shutdown; ignoring");
             return;
           }
-          // Scheduling does not admit a restart. Cancel reloads only after the
-          // authorized signal passes preflight and actually requests drain.
-          eagerLifecycleRuntime.scheduleGatewayRestart({ delayMs: 0, reason: "SIGUSR2" });
+          const scheduled = eagerLifecycleRuntime.scheduleGatewayRestart({
+            delayMs: 0,
+            reason: "SIGUSR2",
+          });
+          if (scheduled.ok) {
+            void params.publishExternalRestartReceipt().catch((error: unknown) => {
+              gatewayLog.warn(
+                `Could not acknowledge scheduled external restart: ${formatErrorMessage(error)}`,
+              );
+            });
+          }
           return;
         }
         const restart = () => {
@@ -373,15 +365,22 @@ export function createGatewayRunSignals(params: {
         }
         restart();
       };
-      enqueueSignal(true, handleRestart, (error, acceptedAtMs) => {
-        if (!authorized) {
+      enqueueSignal(true, handleRestart, (error, acceptedAtMs, timedOut) => {
+        if (!authorized && !timedOut) {
           restartSignalFailed(error, false);
           return undefined;
         }
         gatewayLog.warn(
-          `Restart intent could not be read; continuing the authorized local restart: ${formatErrorMessage(error)}`,
+          `Handling SIGUSR2 without stored restart intent: ${formatErrorMessage(error)}`,
         );
-        return handleRestart(null, acceptedAtMs)?.catch(restartSignalFailed);
+        try {
+          return handleRestart(null, acceptedAtMs)?.catch((err: unknown) => {
+            restartSignalFailed(err, false);
+          });
+        } catch (err) {
+          restartSignalFailed(err, false);
+          return undefined;
+        }
       });
     } catch (err) {
       restartSignalFailed(err);
@@ -390,7 +389,7 @@ export function createGatewayRunSignals(params: {
 
   process.on("SIGTERM", onSigterm);
   process.on("SIGINT", onSigint);
-  // SIGUSR1 belongs to Node's on-demand inspector; never register a listener for it.
+  process.on("SIGHUP", onSighup);
   process.on("SIGUSR2", onRestartSignal);
   const retire = () => {
     signalsActive = false;
@@ -412,6 +411,7 @@ export function createGatewayRunSignals(params: {
       retire();
       process.removeListener("SIGTERM", onSigterm);
       process.removeListener("SIGINT", onSigint);
+      process.removeListener("SIGHUP", onSighup);
       process.removeListener("SIGUSR2", onRestartSignal);
     },
   };
