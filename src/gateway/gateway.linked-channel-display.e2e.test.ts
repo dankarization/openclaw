@@ -27,7 +27,8 @@ import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2
 // No profile IDs, requester origins, or projected avatar fields are seeded.
 it(
   "presents an attested channel author without changing its stored observation",
-  { timeout: 90_000 },
+  // Retained browser proof adds three cold UI loads and screenshot captures.
+  { timeout: process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR ? 240_000 : 90_000 },
   async ({ signal }) => {
     // Match the existing native linked-principal fixture: publish the role
     // definitions before assigning a role, then reconnect under that policy.

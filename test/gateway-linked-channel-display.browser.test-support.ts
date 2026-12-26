@@ -9,12 +9,13 @@ import {
 import { createControlUiE2eArtifactDir } from "../ui/src/test-helpers/control-ui-e2e-artifacts.js";
 import { evaluateControlUiContext } from "../ui/src/test-helpers/control-ui-e2e-context.js";
 import { waitForControlUiGatewayReady } from "../ui/src/test-helpers/control-ui-e2e-readiness.js";
-import { takeControlUiScreenshotFrame } from "../ui/src/test-helpers/control-ui-e2e-screenshot.js";
+import { takeControlUiElementScreenshot } from "../ui/src/test-helpers/control-ui-e2e-screenshot.js";
 import {
   controlUiSessionUrl,
   startBundledControlUiE2eServer,
   startBuiltControlUiE2eServer,
 } from "../ui/src/test-helpers/control-ui-e2e.js";
+import { resolvePlaywrightChromiumExecutablePath } from "../ui/src/test-helpers/playwright-chromium.js";
 
 /** Optional retained proof through real RPCs and avatar HTTP, never a mocked Gateway. */
 export async function startLinkedAuthorBrowserProof(
@@ -27,10 +28,12 @@ export async function startLinkedAuthorBrowserProof(
   const ui = retainedBuild
     ? await startBuiltControlUiE2eServer(retainedBuild)
     : await startBundledControlUiE2eServer(path.join(dir, "ui"));
-  const browser = await chromium.launch().catch(async (error: unknown) => {
-    await ui.close();
-    throw error;
-  });
+  const browser = await chromium
+    .launch({ executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()) })
+    .catch(async (error: unknown) => {
+      await ui.close();
+      throw error;
+    });
   try {
     await gateway.client.request("users.setDisplayName", { profileId, displayName: "Alex" });
     await gateway.client.request("users.setAvatar", {
@@ -86,7 +89,9 @@ export async function startLinkedAuthorBrowserProof(
         expect(browserMetadata?.senderDisplayProfileId).toBe(linked ? profileId : undefined);
         expect(browserMetadata).not.toHaveProperty("requesterOrigin");
         if (linked) {
-          await row.locator(".chat-message-source").filter({ hasText: "Telegram" }).waitFor();
+          await expect
+            .poll(() => row.locator(".chat-message-source").allTextContents())
+            .toEqual(["via Telegram"]);
           await expect
             .poll(() =>
               row
@@ -99,10 +104,11 @@ export async function startLinkedAuthorBrowserProof(
           await expect.poll(() => row.locator(".chat-avatar-slot img").count()).toBe(0);
           expect(await row.locator(".chat-sender-name").textContent()).toBe("Linked sender");
         }
-        const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), [row], {
-          animations: "disabled",
-        });
-        await fs.writeFile(path.join(dir, `${stage}.png`), frame.png);
+        // Capture the same verified row on each read. Unrelated avatars and
+        // animations elsewhere on the dashboard need not settle to prove the sender.
+        const sender = row.locator(".chat-sender-name");
+        const png = await takeControlUiElementScreenshot(page, row, [sender]);
+        await fs.writeFile(path.join(dir, `${stage}.png`), png);
         receipts.push({ stage, linked, historyRead: true });
         await fs.writeFile(
           path.join(dir, "receipts.json"),
