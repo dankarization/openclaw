@@ -4,21 +4,18 @@ import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
-import { unwrapGatewayMethodDispatchResponse } from "../../gateway/server-in-process-dispatch.js";
 import * as operatorContinuation from "../../gateway/server-plugin-in-process-dispatch.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
-import { SessionMutationAuthorizationChangedError } from "../../gateway/session-mutation-authorization-error.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
-import * as sessionStateEvents from "../../sessions/session-state-events.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import {
   createOpenClawTestState,
@@ -53,10 +50,15 @@ afterEach(async () => {
   await state.cleanup();
 });
 
-it.each(["parent", "child", "authorized", "revoked", "revoked-before-admission"] as const)(
-  "reports safe followup custody diagnostics through the tool result (%s)",
-  async (outcome) => {
-    const revoked = outcome === "revoked" || outcome === "revoked-before-admission";
+it.each([
+  ["parent", undefined],
+  ["child", undefined],
+  ["parent", "active-requester-turn"],
+  ["child", "active-requester-turn"],
+  ["authorized", undefined],
+] as const)(
+  "reports safe followup admission through the tool result (%s, requester turn %s)",
+  async (outcome, requesterTurnRunId) => {
     const parentKey = "agent:main:dashboard:staff-parent";
     const childKey = "agent:main:subagent:staff-child";
     const cfg: OpenClawConfig = {
@@ -139,44 +141,11 @@ it.each(["parent", "child", "authorized", "revoked", "revoked-before-admission"]
         submissions += 1;
         const request = readFollowupRequest(runId, childKey);
         expect(request).toBeDefined();
-        if (outcome !== "revoked-before-admission") {
-          completion = SessionFollowupCompletion.bind(request!);
-          request!.completion = completion;
-          completion.markAccepted(runId);
-        }
-        if (revoked) {
-          // A committed endpoint-policy denial after successful admission, not a new identity.
-          await replaceSessionEntry(
-            { agentId: "main", sessionKey: childKey },
-            {
-              sessionId: "target-session",
-              updatedAt: 2,
-              spawnedBy: parentKey,
-              parentSessionId: "requester-session",
-              spawnDepth: 1,
-              createdActor: { type: "human", source: "profile", id: profileId },
-              incognito: true,
-            },
-          );
-          if (outcome === "revoked-before-admission") {
-            try {
-              SessionFollowupCompletion.bind(request!);
-            } catch (error) {
-              if (!(error instanceof SessionMutationAuthorizationChangedError)) {
-                throw error;
-              }
-              // The real agent handler returns this envelope, and the in-process client unwraps it.
-              return unwrapGatewayMethodDispatchResponse("agent", {
-                ok: false,
-                error: error.error,
-              });
-            }
-            throw new Error("Revoked followup was admitted");
-          }
-        } else {
-          await completion!.settle(runId, { status: "ok", replyText: "Staff child continued" });
-          completion!.finishExecution(runId);
-        }
+        completion = SessionFollowupCompletion.bind(request!);
+        request!.completion = completion;
+        completion.markAccepted(runId);
+        await completion.settle(runId, { status: "ok", replyText: "Staff child continued" });
+        completion.finishExecution(runId);
         return { runId, status: "accepted" };
       });
     const releases: Array<MockInstance<() => void>> = [];
@@ -190,7 +159,6 @@ it.each(["parent", "child", "authorized", "revoked", "revoked-before-admission"]
           return captured;
         });
       });
-    const registerWatch = vi.spyOn(sessionStateEvents, "registerSessionStateWatch");
     try {
       const result = await withPluginRuntimeGatewayRequestScope(
         {
@@ -218,13 +186,13 @@ it.each(["parent", "child", "authorized", "revoked", "revoked-before-admission"]
                     agentSessionKey: parentKey,
                     config: cfg,
                     idempotencyKey: runId,
+                    requesterTurnRunId,
                     callGateway,
                   }).execute("staff-followup", {
                     sessionKey: childKey,
                     message: "Continue the task",
                     mode: "followup",
                     timeoutSeconds: 1,
-                    watch: outcome === "parent" || outcome === "child",
                   }),
               ),
           ),
@@ -233,12 +201,11 @@ it.each(["parent", "child", "authorized", "revoked", "revoked-before-admission"]
       if (outcome === "authorized") {
         expect(result.details).toMatchObject({ status: "ok", reply: "Staff child continued" });
       } else {
-        const endpoint = revoked ? "child" : outcome;
         expect(result.details).toMatchObject({
-          status: revoked ? "error" : "forbidden",
+          status: "forbidden",
           followupAccess: {
-            phase: revoked ? "revocation" : "admission",
-            endpoint,
+            phase: "admission",
+            endpoint: outcome,
             code: "INVALID_REQUEST",
           },
         });
@@ -248,6 +215,9 @@ it.each(["parent", "child", "authorized", "revoked", "revoked-before-admission"]
             "Ask an authorized operator to check continuation access for both conversations.",
           ),
         );
+        expect(result.details).not.toHaveProperty("sentBeforeError");
+        expect(result.details).not.toHaveProperty("sessionKey");
+        expect(capture).toHaveBeenCalledWith(expect.objectContaining({ requesterTurnRunId }));
         const serialized = JSON.stringify(result);
         for (const hidden of [
           hiddenIdentity,
@@ -259,20 +229,9 @@ it.each(["parent", "child", "authorized", "revoked", "revoked-before-admission"]
         ]) {
           expect(serialized).not.toContain(hidden);
         }
-        if (!revoked) {
-          expect(serialized).not.toContain("revoked");
-        } else {
-          expect(retained?.custody.signal.aborted).toBe(true);
-          expect(() => retained?.custody.assertCurrent()).toThrow("revoked");
-          if (outcome === "revoked") {
-            expect(result.details).toMatchObject({ sentBeforeError: true });
-          } else {
-            expect(result.details).not.toHaveProperty("sentBeforeError");
-          }
-        }
+        expect(serialized).not.toContain("revoked");
       }
-      expect(submissions).toBe(outcome === "authorized" || revoked ? 1 : 0);
-      expect(registerWatch).not.toHaveBeenCalled();
+      expect(submissions).toBe(outcome === "authorized" ? 1 : 0);
       if (completion) {
         expect(completion.signal.aborted).toBe(true);
       }
@@ -285,7 +244,6 @@ it.each(["parent", "child", "authorized", "revoked", "revoked-before-admission"]
       retained?.custody.release();
       capture.mockRestore();
       release.mockRestore();
-      registerWatch.mockRestore();
       for (const released of releases) {
         released.mockRestore();
       }

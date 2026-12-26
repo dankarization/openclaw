@@ -5,7 +5,6 @@ import {
 } from "../../channels/plugins/index.js";
 import { resolveSessionConversationRef } from "../../channels/plugins/session-conversation.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
-import type { SessionFollowupAccessError } from "../../gateway/session-mutation-authorization-error.js";
 import { parseSessionDeliveryRoute } from "../../sessions/session-key-utils.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { readLatestAssistantReply, type AgentWaitResult } from "../run-wait.js";
@@ -18,7 +17,7 @@ export type SessionDeliveryTarget = {
   channel: string;
   to: string;
   accountId?: string;
-  threadId?: string; // Forum topic/thread ID
+  threadId?: string;
 };
 
 export function sendFailure(
@@ -35,22 +34,8 @@ export function sendFailure(
   });
 }
 
-export function sendFollowupAccessFailure(
-  error: SessionFollowupAccessError,
-  runId: string,
-  sentBeforeError = false,
-) {
-  return jsonResult({
-    runId,
-    status: error.denial.phase === "admission" ? "forbidden" : "error",
-    error: error.message,
-    followupAccess: error.denial,
-    ...(sentBeforeError ? { sentBeforeError: true } : {}),
-  });
-}
-
 export function sendReplyResult(
-  receipt: { runId: string; sessionKey: string; watched?: boolean },
+  receipt: { runId: string; sessionKey: string },
   result: { replyText?: string; replyTruncated?: true; sourceReplyDelivered?: boolean },
 ) {
   const { replyText: reply, replyTruncated, sourceReplyDelivered } = result;
@@ -60,7 +45,7 @@ export function sendReplyResult(
       status: "no_reply" as const,
       message: sourceReplyDelivered
         ? "The target delivered its final reply directly to its source conversation. Do not resend."
-        : "No visible reply or pending delivery. Continue or retry if needed.",
+        : "The target finished its turn without a reply. It received the message; send a new one only if you still need an answer.",
     });
   }
   return jsonResult({
@@ -77,13 +62,11 @@ export function sendReplyResult(
   });
 }
 
-/** Recover the accepted run's answer under the caller's current history access. */
 export async function resolveSessionsSendReply(
   result: AgentWaitResult & { replyText?: string },
   params: Parameters<typeof readLatestAssistantReply>[0],
 ): Promise<{ replyText?: string; replyTruncated?: true }> {
   const { replyText } = result;
-  // A producer-owned full reply can itself end with an ellipsis.
   if (
     !replyText?.endsWith("…") ||
     (result.terminalReply?.disposition === "visible" && result.terminalReply.text !== replyText)
@@ -113,8 +96,6 @@ export function resolveSessionDeliveryTargetFromKey(
     const messaging = normalizedChannel
       ? getChannelPlugin(normalizedChannel)?.messaging
       : undefined;
-    // Session peers are canonical; adapters restore API casing at their boundary.
-    // Channel-style resolvers must not turn an explicit direct user into a room.
     const resolvedTarget =
       messaging?.directTargetStyle === "user-prefixed"
         ? undefined
@@ -133,7 +114,6 @@ export function resolveSessionDeliveryTargetFromKey(
   const channel = normalizedChannel ?? parsed.channel;
   const plugin = normalizedChannel ? getChannelPlugin(normalizedChannel) : null;
   const genericTarget = parsed.kind === "channel" ? `channel:${parsed.id}` : `group:${parsed.id}`;
-  // Prefer plugin-owned target normalization so channel-specific IDs and topics survive routing.
   const normalized =
     plugin?.messaging?.resolveSessionTarget?.({
       kind: parsed.kind,
