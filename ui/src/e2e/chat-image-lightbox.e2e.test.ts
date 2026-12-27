@@ -530,7 +530,12 @@ suite.define(() => {
   it.each([1440, 390])(
     "keeps failed image selection clear of thumbnails at %s px",
     async (width) => {
-      const page = await newPage({ viewport: { width, height: 844 }, reducedMotion: "reduce" });
+      // Inline chat uses 960 px at this density. Exercise the strip and the viewer separately.
+      const page = await newPage({
+        viewport: { width, height: 844 },
+        deviceScaleFactor: 2,
+        reducedMotion: "reduce",
+      });
       const data = await reviewImageDataUrl(page);
       const sources = ["media://inbound/retained.png", "media://inbound/unavailable.png"];
       let unavailable = true;
@@ -541,7 +546,13 @@ suite.define(() => {
         } else if (
           unavailable &&
           url.searchParams.get("source") === sources[1] &&
-          url.searchParams.get("width") !== "480"
+          url.searchParams.get("width") === "480"
+        ) {
+          await route.fulfill({ contentType: "image/png", body: "invalid image" });
+        } else if (
+          unavailable &&
+          url.searchParams.get("source") === sources[1] &&
+          url.searchParams.get("width") === "1920"
         ) {
           await route.fulfill({ status: 503 });
         } else {
@@ -558,11 +569,32 @@ suite.define(() => {
       });
       await page.goto(suite.server.baseUrl + "chat");
       await gateway.waitForRequest("sessions.messages.subscribe");
+      const failedPreview = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.searchParams.get("source") === sources[1] && url.searchParams.get("width") === "480"
+        );
+      });
       await exactButton(page, "Open image retained.png").click();
       const lightbox = page.locator("openclaw-image-lightbox");
       const image = lightbox.locator(".stage .image");
       await expectLoadedImage(image);
-      await exactButton(lightbox, "Show image 2: unavailable.png").click();
+      const unavailableThumbnail = exactButton(lightbox, "Show image 2: unavailable.png");
+      const preview = await failedPreview;
+      expect(preview.request().resourceType()).toBe("image");
+      expect(preview.status()).toBe(200);
+      // Chromium may discard the undecodable image bytes before Playwright can read them.
+      expect(await preview.headerValue("content-type")).toBe("image/png");
+      await polledText(unavailableThumbnail).toBe("2");
+      expect(await unavailableThumbnail.locator("img").count()).toBe(0);
+      const failedViewer = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.searchParams.get("source") === sources[1] && url.searchParams.get("width") === "1920"
+        );
+      });
+      await unavailableThumbnail.click();
+      expect((await failedViewer).status()).toBe(503);
       const error = lightbox.getByRole("alert");
       await polledText(error).toContain("Couldn’t load this image");
       await polledAttribute(image, "alt").toBe("retained.png");
@@ -920,7 +952,7 @@ suite.define(() => {
     await counterValue(counter).toBe("7 / 8");
     await swipe(-130);
     await counterValue(counter).toBe("6 / 8");
-    await exactButton(lightbox, "Close image preview").click();
+    await exactButton(lightbox, "Close image preview").tap();
     await expect.poll(() => lightbox.count()).toBe(0);
     await touch.detach();
   });

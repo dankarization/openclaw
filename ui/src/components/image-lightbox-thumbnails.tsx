@@ -72,6 +72,7 @@ export function LightboxThumbnails(props: {
 function ThumbnailImage(props: { item: Thumbnail; position: number }) {
   let frame!: HTMLSpanElement;
   const [visible, setVisible] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
   createIntersectionObserver(
     () => [frame],
     (entries) => {
@@ -106,21 +107,18 @@ function ThumbnailImage(props: { item: Thumbnail; position: number }) {
       }}
     >
       <Loading fallback={props.position}>
-        <Show when={preview()} keyed fallback={props.position}>
-          {(item) => {
-            const [failed, setFailed] = createSignal(false);
-            return (
-              <Show when={!failed()} fallback={props.position}>
-                <img
-                  src={item.src}
-                  alt=""
-                  decoding="async"
-                  referrerpolicy="no-referrer"
-                  onError={() => setFailed(true)}
-                />
-              </Show>
-            );
-          }}
+        <Show when={preview()} fallback={props.position}>
+          {(item) => (
+            <Show when={!failed()} fallback={props.position}>
+              <img
+                src={item().src}
+                alt=""
+                decoding="async"
+                referrerpolicy="no-referrer"
+                onError={() => setFailed(true)}
+              />
+            </Show>
+          )}
         </Show>
       </Loading>
     </span>
