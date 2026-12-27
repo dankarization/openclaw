@@ -59,6 +59,7 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   background-work.real-gateway chat-collaborator-scroll.real-gateway chat-html-publication.real-gateway
   chat-completed-assistant.real-gateway chat-daybreak.real-gateway chat-html-csp.real-gateway
   chat-session-companion-private.real-gateway config-form.real-gateway quiet-automations.real-gateway
+  chat-active-source-reply.real-gateway
   chat-agent-avatar.real-gateway chat-composer-websearch-kill-switch.real-gateway
   chat-context-ring.real-gateway
   chat-flow.catalog-bootstrap chat-loading-performance.real-gateway chat-project-media.real-gateway
@@ -554,7 +555,7 @@ describe("Control UI E2E resource ownership", () => {
         ].toSorted((left, right) => left.file.localeCompare(right.file)),
       );
       const parallel = result.files.filter((entry) => entry.phase === 2);
-      expect(parallel).toHaveLength(67);
+      expect(parallel).toHaveLength(68);
       expect(parallel.every((entry) => entry.fileParallelism)).toBe(true);
       expect(parallel.every((entry) => entry.workers === result.rootWorkers)).toBe(true);
       for (const entry of parallel) {

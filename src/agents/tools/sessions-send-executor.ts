@@ -11,6 +11,7 @@ import {
   sessionEntryViewPrecondition,
 } from "../../config/sessions/session-entry-view.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
+import { SessionFollowupAccessError } from "../../gateway/session-mutation-authorization-error.js";
 import { resolveSessionStoreKey } from "../../gateway/session-store-key.js";
 import { shouldResumeParentSubagent } from "../../gateway/session-subagent-resume.js";
 import {
@@ -55,7 +56,7 @@ import {
 } from "./sessions-helpers.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
-import { sendFailure } from "./sessions-send-helpers.js";
+import { sendFailure, sendFollowupAccessFailure } from "./sessions-send-helpers.js";
 import {
   finishSessionsSendReply,
   prepareSessionsSendReplyContext,
@@ -574,6 +575,10 @@ export async function executeSessionsSend(
             authorizationTargetSessionKey: runKey ?? authorizationTargetKey,
             controllerOnly: access.basis === "live-controller",
             ...targetScope,
+            nativeParentLineage:
+              persistentChildAccess &&
+              !targetAcpMeta &&
+              isSubagentSessionFromEntry(targetSession.canonicalKey, targetSessionEntry),
           },
           assertSourceCurrent: opts?.assertSourceCurrent,
           assertAccessCurrent: access.assertCurrent,
@@ -615,6 +620,7 @@ export async function executeSessionsSend(
           runId,
         );
       }
+      let followupAccepted = false;
       try {
         const targetIsSubagent = isSubagentSessionFromEntry(
           targetSession.canonicalKey,
@@ -708,6 +714,11 @@ export async function executeSessionsSend(
           sessionKey: deliveryKey,
           sessionStoreTarget: targetSession,
           requestedSessionKey: resolvedKey,
+          allowAgentCoordinationSteer:
+            !senderCeiling && !sameSession && !targetAcpMeta && params.revisionOf === undefined,
+          peerPermissionModes: runKey
+            ? undefined
+            : [senderMode, targetSessionEntry?.permissionMode],
           allowActiveRunQueueDelivery:
             !senderCeiling && !sameSession && (timeoutSeconds === 0 || ownChild),
           ...targetScope,
@@ -805,6 +816,7 @@ export async function executeSessionsSend(
             withRequesterAuthority,
           },
         );
+        followupAccepted = start.ok;
         if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
           return retainedSend(start.selfHeld, "followup");
         }
@@ -826,6 +838,11 @@ export async function executeSessionsSend(
           targetIsSubagent,
           isIsolatedCronRequester,
         });
+      } catch (error) {
+        if (!(error instanceof SessionFollowupAccessError)) {
+          throw error;
+        }
+        return sendFollowupAccessFailure(error, runId, followupAccepted);
       } finally {
         communication.close();
       }

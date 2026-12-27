@@ -7,6 +7,7 @@ import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.t
 import { formatSenderLabel } from "../../../lib/chat/sender-label.ts";
 import { gatewayClientKind } from "../../../lib/gateway-client-kind.ts";
 import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
+import { formatSessionChannelLabel } from "../../../lib/session-display.ts";
 import { DEFAULT_AGENT_ID } from "../../../lib/sessions/session-key.ts";
 import {
   assistantMessageCanOwnTurnActions,
@@ -126,6 +127,15 @@ export function prepareMessageGroupFrame(
     !sourceOnly &&
     showAvatar &&
     (normalizedRole !== "user" || !isOwnGroup || opts.showOwnSenderName !== false);
+  const channelIdentity = group.sender?.identity;
+  const linkedChannelSource =
+    group.sender?.displayProfileId &&
+    channelIdentity?.type === "observation" &&
+    channelIdentity.pluginId
+      ? t("chat.messages.viaSource", {
+          source: formatSessionChannelLabel(channelIdentity.pluginId),
+        })
+      : undefined;
   const visibleSources = group.sourceClients?.filter((source) => {
     const kind = gatewayClientKind(source);
     return kind !== "web" && kind !== "app";
@@ -216,6 +226,7 @@ export function prepareMessageGroupFrame(
     replyLine,
     showSenderName,
     visibleSources,
+    linkedChannelSource,
     who,
     suggestedByLabel,
     avatarPlacement,

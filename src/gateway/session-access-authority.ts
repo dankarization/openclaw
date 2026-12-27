@@ -3,6 +3,8 @@ import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/inde
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { isRuntimeToolAllowed, isToolAllowedByPolicyName } from "../agents/tool-policy-match.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { parseAgentSessionKey, isIncognitoSessionKey } from "../routing/session-key.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
@@ -19,11 +21,22 @@ import {
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { readPluginSessionWorkAuthority } from "./plugin-session-work-authority.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
-import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
+import {
+  SessionFollowupAccessError,
+  SessionMutationAuthorizationChangedError,
+} from "./session-mutation-authorization-error.js";
 import { resolveSessionResourceToolPolicy } from "./session-resource-tool-policy.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
-import { authorizeOwnSessionMutation } from "./session-sharing-policy.js";
+import {
+  authorizeOwnSessionMutation,
+  authorizePreparedSessionMutation,
+} from "./session-sharing-policy.js";
 import { prepareSessionSharing } from "./session-sharing-read.js";
+import type {
+  ExistingSessionMutationFacts,
+  SessionFactsRead,
+  SessionSharingTarget,
+} from "./session-sharing-target.types.js";
 
 type RetainedGatewaySessionAccess = {
   readonly signal: AbortSignal;
@@ -463,4 +476,92 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     captured?.release();
     throw error;
   }
+}
+
+export function captureFollowupResultAccess(params: {
+  facts: readonly SessionFactsRead<ExistingSessionMutationFacts>[];
+  client: GatewayClient;
+  getConfig: () => OpenClawConfig;
+  getPolicy: () => GatewayOperatorRoleDefinition | undefined;
+  aliases: ReadonlySet<string>;
+  assertSourceCurrent: () => void;
+  sourceSignal: AbortSignal;
+  retainedReply: (
+    index: number,
+    target: SessionSharingTarget,
+  ) => "admitted-source" | "owned-child" | undefined;
+}) {
+  const controller = new AbortController();
+  let released = false;
+  let admitted = false;
+  const signal = AbortSignal.any([params.sourceSignal, controller.signal]);
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    if (released) {
+      throw new Error("Followup result access was released.");
+    }
+    params.assertSourceCurrent();
+    const cfg = params.getConfig();
+    for (const [index, read] of params.facts.entries()) {
+      const facts = read.readCurrent(cfg);
+      const target = facts.target;
+      if (!target?.entry || target.entry.archivedAt !== undefined) {
+        throw new Error("Followup conversation changed.");
+      }
+      const denied = authorizePreparedSessionMutation(
+        {
+          cfg,
+          client: params.client,
+          sessionKey: read.storageTarget.canonicalKey,
+          agentId: read.storageTarget.agentId,
+        },
+        facts,
+        {
+          policy: params.getPolicy(),
+          aliases: params.aliases,
+          retainedReply: params.retainedReply(index, target),
+        },
+      );
+      if (denied) {
+        throw new SessionFollowupAccessError({
+          phase: admitted ? "revocation" : "admission",
+          endpoint: index === 0 ? "parent" : "child",
+          code: denied.code,
+        });
+      }
+    }
+  };
+  assertCurrent();
+  admitted = true;
+  const check = () => {
+    if (released || signal.aborted) {
+      return;
+    }
+    try {
+      assertCurrent();
+    } catch (error) {
+      controller.abort(error);
+    }
+  };
+  const releases = [
+    sessionChanges.subscribe(check),
+    onSessionIdentityMutation(check),
+    onUserProfilesChanged(check),
+    onOperatorRolePolicyChanged(check),
+  ];
+  check();
+  return {
+    signal,
+    assertCurrent,
+    release() {
+      if (released) {
+        return;
+      }
+      released = true;
+      for (const unsubscribe of releases) {
+        unsubscribe();
+      }
+      controller.abort(new Error("Followup result access was released."));
+    },
+  };
 }

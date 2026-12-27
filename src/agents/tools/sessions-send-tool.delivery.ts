@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
+import { SessionFollowupAccessError } from "../../gateway/session-mutation-authorization-error.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEventEntry, SystemEventQueueFullError } from "../../infra/system-events.js";
@@ -38,6 +39,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { listAgentIds } from "../agent-scope.js";
 import { resolveNestedAgentLaneForSession } from "../lanes.js";
+import { intersectSessionPermissionModes } from "../session-permission-mode.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { jsonResult } from "./common.js";
 import {
@@ -51,6 +53,7 @@ import {
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
+import { sendFollowupAccessFailure } from "./sessions-send-helpers.js";
 import type { SessionsSendReplyDestination } from "./sessions-send-tool.types.js";
 
 export const callSessionsSendGateway: AgentToolGatewayRequestCaller = async <T>(
@@ -178,6 +181,11 @@ type SessionsSendDeliveryParams = {
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
   requestedSessionKey?: string;
   workerMessageOwner?: string;
+  allowAgentCoordinationSteer?: boolean;
+  peerPermissionModes?: readonly [
+    senderMode: SessionPermissionMode | undefined,
+    targetMode: SessionPermissionMode | undefined,
+  ];
   allowActiveRunQueueDelivery?: boolean;
   onSteerPending?: (pending: boolean) => void;
   expectedSessionId?: string;
@@ -221,6 +229,20 @@ const FALLBACK_STEER_REJECTIONS = new Set<
   "guarded_injection_unsupported",
 ]);
 
+function canSteerExplicitPeerFollowup(modes: SessionsSendDeliveryParams["peerPermissionModes"]) {
+  if (!modes) {
+    return false;
+  }
+  const [senderMode, targetMode] = modes;
+  return (
+    senderMode === "full" ||
+    senderMode === targetMode ||
+    (senderMode !== undefined &&
+      targetMode !== undefined &&
+      intersectSessionPermissionModes(senderMode, targetMode) === targetMode)
+  );
+}
+
 export async function trySessionsSendActiveRunDelivery(
   params: SessionsSendDeliveryParams,
   ownChild: boolean,
@@ -232,8 +254,20 @@ export async function trySessionsSendActiveRunDelivery(
     const selection = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
     selection.assertCurrent();
     let fallbackSessionKey: string | undefined;
+    const coordinationMode = params.cfg.messages?.agentCoordination;
+    const steerFirst =
+      params.allowAgentCoordinationSteer &&
+      !isCronRunSessionKey(params.sessionKey) &&
+      !isCronRunSessionKey(params.requestedSessionKey ?? params.sessionKey) &&
+      ((params.mode === undefined &&
+        (coordinationMode === "steer" || coordinationMode === "steer-first")) ||
+        (params.mode === "followup" &&
+          coordinationMode === "steer-first" &&
+          canSteerExplicitPeerFollowup(params.peerPermissionModes)));
     const activeOperation =
-      params.mode === "steer" || (params.mode !== "followup" && params.allowActiveRunQueueDelivery)
+      params.mode === "steer" ||
+      steerFirst ||
+      (params.mode !== "followup" && params.allowActiveRunQueueDelivery)
         ? getSessionControllerOperation(
             params.sessionStoreTarget.canonicalKey,
             captureSessionTarget({
@@ -351,7 +385,22 @@ export async function trySessionsSendActiveRunDelivery(
         };
       }
       if (steer.status === "indeterminate") {
+        // Consumed without a confirmed commit: never replay it as a new turn.
+        if (steerFirst) {
+          const failure = deliveryFailure(params, steer.errorMessage);
+          return {
+            ...failure,
+            result: jsonResult({ ...failure.result.details, sentBeforeError: true }),
+          };
+        }
         throw new Error(steer.errorMessage);
+      }
+      if (
+        steerFirst &&
+        (FALLBACK_STEER_REJECTIONS.has(steer.reason) ||
+          steer.reason === "guarded_injection_unsupported")
+      ) {
+        return {};
       }
       if (
         params.allowActiveRunQueueDelivery &&
@@ -555,15 +604,18 @@ function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
   return {
     selfHeld: readAgentSelfHeldRefusal(error),
     ok: false as const,
-    result: jsonResult({
-      runId: params.runId,
-      status: "error",
-      error:
-        sessionKey === params.sessionKey
-          ? message
-          : message.replaceAll(params.sessionKey, () => sessionKey),
-      sessionKey,
-    }),
+    result:
+      error instanceof SessionFollowupAccessError
+        ? sendFollowupAccessFailure(error, params.runId)
+        : jsonResult({
+            runId: params.runId,
+            status: "error",
+            error:
+              sessionKey === params.sessionKey
+                ? message
+                : message.replaceAll(params.sessionKey, () => sessionKey),
+            sessionKey,
+          }),
   };
 }
 

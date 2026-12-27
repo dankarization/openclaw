@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { raceWithTimeout } from "@openclaw/retry";
+import { SessionFollowupAccessError } from "../../../gateway/session-mutation-authorization-error.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   registerAgentEventLifecycleRotationHandler,
@@ -94,7 +95,12 @@ export class SessionFollowupCompletion<
 
   private constructor(readonly request: Request) {
     this.execution = { runId: request.runId, settled: createDeferredCore(), yielded: false };
-    this.revoked = () => this.close(new Error("Followup completion authority was revoked."));
+    this.revoked = () =>
+      this.close(
+        request.custody.signal.reason instanceof SessionFollowupAccessError
+          ? request.custody.signal.reason
+          : new Error("Followup completion authority was revoked."),
+      );
     void this.result.promise.catch(() => {});
   }
 

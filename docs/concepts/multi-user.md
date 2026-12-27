@@ -297,7 +297,7 @@ Disabling Draft creation leaves existing drafts usable, but they can no longer s
 
 Sender attribution is best-effort. Steering can merge input into an active turn, so the transcript cannot always show each person's contribution separately. Attribution and participation never grant session access.
 
-- A Gateway profile, an agent, and a channel sender remain distinct even when their IDs match. Only messages from a verified profile show a portrait and an Activity link. Older or unverified messages keep their saved sender label, or show "Message" when none was recorded.
+- A Gateway profile, an agent, and a channel sender remain distinct even when their IDs match. A linked channel sender can show the person’s profile presentation when the current attested link matches the recorded requester. The original channel identity and source indicator remain visible. Unlinking removes the profile presentation on later reads. Older or unverified messages keep their saved sender label, or show "Message" when none was recorded.
 - An accepted suggestion is the accepting operator's turn: it runs with their access and under their name. The author is credited by a "Suggested by" label.
 - Resetting a session keeps its participants. Deleting it removes them, even when transcript archives are retained.
 - The schema-18 migration, which first ships in v2026.8.1, keeps historical participants, but ambiguous first and last input times become unknown. See [Database schemas](/reference/database-schemas#participant-identity-migration).

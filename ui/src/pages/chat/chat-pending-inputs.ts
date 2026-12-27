@@ -13,6 +13,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import type { ChatErrorState } from "./chat-error-state.ts";
 import type {
   ChatPendingInputAction,
   ChatPendingInputView,
@@ -92,7 +93,29 @@ export function getChatPendingInputs(state: ChatState): ChatPendingInputView | u
     : undefined;
 }
 
+export function setQueuedSteerFeedback(
+  state: Pick<ChatErrorState, "lastError" | "chatError" | "setRecoverableChatError">,
+  view: ChatPendingInputView,
+  runId: string,
+  feedback: string,
+): void {
+  view.receiptRunIds = [runId, ...view.receiptRunIds.filter((id) => id !== runId)];
+  if (state.lastError != null || state.chatError != null) {
+    return;
+  }
+  view.steerFeedback = { runId, clear: state.setRecoverableChatError(formatUiError(feedback)) };
+}
+
+export function clearQueuedSteerFeedback(view: ChatPendingInputView | undefined): void {
+  const feedback = view?.steerFeedback;
+  if (view && feedback) {
+    view.steerFeedback = undefined;
+    feedback.clear();
+  }
+}
+
 export function clearChatPendingInputs(state: ChatState): void {
+  clearQueuedSteerFeedback(state.chatPendingInputs);
   state.chatPendingInputs = undefined;
 }
 
@@ -102,6 +125,7 @@ function collectChatInputRunIds(state: ChatState): string[] {
     readChatSessionProjectionScope(state, { agentId: resolveUiSelectedSessionAgentId(state) }),
   );
   const runIds = [
+    getChatPendingInputs(state)?.steerFeedback?.runId,
     ...(getChatPendingInputs(state)?.queuedInputs.map((input) => input.runId) ?? []),
     ...projection.entries
       .filter((entry) => entry.pending && entry.identity?.role === "user")
@@ -134,8 +158,28 @@ export function reconcilePendingInputPage(
   state: ChatState,
   page: ChatPendingInputsPage | undefined,
   receipts?: ChatInputReceipts,
+  queriedRunIds?: readonly string[],
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
+  const view = getChatPendingInputs(state);
+  const feedback = view?.steerFeedback;
+  if (feedback) {
+    // A steer request removes the composer action before the pending input settles.
+    const receipt = receipts?.find((item) => item.runId === feedback.runId);
+    const pending = page?.items.find((item) => item.runId === feedback.runId);
+    const complete =
+      queriedRunIds?.includes(feedback.runId) &&
+      page &&
+      page.nextBefore === undefined &&
+      page.items.length === page.total;
+    if (
+      receipt?.state === "consumed" ||
+      receipt?.cancelled ||
+      (pending ? pending.state !== "queued" : complete && !receipt)
+    ) {
+      clearQueuedSteerFeedback(view);
+    }
+  }
   const stopped = new Set(
     receipts
       ?.filter((receipt) => receipt.state === "pending" && receipt.cancelled)
@@ -193,7 +237,12 @@ export function applyChatPendingInputs(
   page: ChatPendingInputsPage | undefined,
   options: { receipts?: ChatInputReceipts; queriedRunIds?: readonly string[] } = {},
 ): void {
-  const displayPage = reconcilePendingInputPage(state, page, options.receipts);
+  const displayPage = reconcilePendingInputPage(
+    state,
+    page,
+    options.receipts,
+    options.queriedRunIds,
+  );
   let view = getChatPendingInputs(state);
   if (view?.ownOnly) {
     view.ownOnly = undefined;
@@ -208,6 +257,7 @@ export function applyChatPendingInputs(
     options.queriedRunIds,
   );
   if (!view) {
+    clearQueuedSteerFeedback(state.chatPendingInputs);
     view = {
       sessionKey: state.sessionKey,
       sessionId: state.currentSessionId ?? null,
@@ -251,21 +301,31 @@ export function applyChatPendingInputs(
 export async function requestPendingInputPage(
   state: ChatState,
   before: number | undefined,
-  kind: PendingInputRequest["kind"],
+  kind: PendingInputRequest["kind"] | "after-steer",
 ): Promise<void> {
   const view = getChatPendingInputs(state);
   const client = state.client;
   if (!view || !client || !state.connected) {
     return;
   }
+  const active = view.request;
+  const replacesBackground = kind === "navigation" || kind === "after-steer";
   if (
-    view.request &&
-    ownsPendingInputRequest(state, view, view.request) &&
-    (kind !== "navigation" || view.request.kind === "navigation")
+    active &&
+    ownsPendingInputRequest(state, view, active) &&
+    (active.kind === "navigation" || !replacesBackground)
   ) {
+    if (kind === "after-steer" || (kind === "refresh" && active.kind === "discovery")) {
+      active.refreshAfterRequest = true;
+    }
     return;
   }
-  const request = { before, kind, client, connectionEpoch: state.connectionEpoch };
+  const request: PendingInputRequest = {
+    before,
+    kind: kind === "after-steer" ? "refresh" : kind,
+    client,
+    connectionEpoch: state.connectionEpoch,
+  };
   view.request = request;
   view.error = undefined;
   if (kind === "navigation") {
@@ -281,7 +341,11 @@ export async function requestPendingInputPage(
     }
   } finally {
     if (view.request === request) {
+      const refresh = request.refreshAfterRequest && current();
       view.request = undefined;
+      if (refresh) {
+        void requestPendingInputPage(state, view.before, "refresh");
+      }
       if (getChatPendingInputs(state) === view) {
         chatRunPresentation(state).publish();
       }

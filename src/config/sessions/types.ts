@@ -6,12 +6,14 @@ import type {
 } from "@openclaw/acp-core/types";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
+import type { Static } from "typebox";
 import type {
   SessionEntryArchiveReason,
   SessionRow,
   SessionRunStatus,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { QueueMode } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { SessionAccessSchema } from "../../../packages/gateway-protocol/src/schema/session-access.js";
 import type { SessionGoal as PublicSessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import type { SessionAgentStatus } from "../../../packages/gateway-protocol/src/session-agent-status.js";
@@ -231,6 +233,12 @@ type SessionEntryCore = SessionEntryProvenance &
   Pick<SessionRow, "permissionMode" | "sandboxMode" | "nativeRuntimeConsent" | "sessionRoot"> & {
     fullAccessConsentSessionId?: string;
     visibility?: NonNullable<SessionRow["visibility"]>;
+    /** Confidentiality independent of Draft and participation membership. */
+    access?: Static<typeof SessionAccessSchema>;
+    /**
+     * Last delivered heartbeat payload (used to suppress duplicate heartbeat notifications).
+     * Stored on the main session entry.
+     */
     lastHeartbeatText?: string;
     lastHeartbeatSentAt?: number;
     heartbeatIsolatedBaseSessionKey?: string;
@@ -313,6 +321,8 @@ type SessionEntryCore = SessionEntryProvenance &
     subagentRole?: "orchestrator" | "leaf";
     subagentControlScope?: "children" | "none";
     blindPrompt?: true;
+    /** Host-created child surface fact; never conveys live reminder authority. */
+    personalReminderSurface?: true;
     inheritedToolPolicyVersion?: 1;
     inheritedToolPolicySource?: "sender";
     delegatedOperatorSource?: QueuedOperatorRecoverySource;
@@ -523,6 +533,8 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   };
   titleFallbackReady?: true;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
+  /** Naming state follows the logical conversation; sessionId detects a cleared context. */
+  conversationLabelRefinement?: import("../../auto-reply/reply/conversation-label-refinement.js").ConversationLabelRefinementState;
   scheduledMemoryParent?: SessionScheduledMemoryParent;
   localWorkspaceHandoff?: {
     worktreeId: string;

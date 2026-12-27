@@ -21,6 +21,7 @@ import {
   createDynamicSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { cancelSelfSnooze, isOriginalVisibleUserInput } from "./session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
@@ -31,6 +32,11 @@ import {
   projectUserTurnRequesterOrigin,
 } from "./user-turn-transcript-admission.js";
 import { persistUserTurnInput, stageUserTurnPendingInput } from "./user-turn-transcript-media.js";
+import {
+  createCollectedInputCommitNotifier,
+  createCollectedInputNotifier,
+  createUserTurnPersistedNotifier,
+} from "./user-turn-transcript-notify.js";
 import { createUserTurnProcessingCompletion } from "./user-turn-transcript-processing.js";
 import {
   capturePersistedModelPromptProjection,
@@ -111,6 +117,20 @@ export function createUserTurnTranscriptRecorder(
   const logicalTurnId = randomUUID();
   let requesterOrigin = captureRequesterOrigin({ requesterOrigin: params.input?.requesterOrigin });
   let message = resolvePersistedUserTurnMessage(params);
+  // Capture a value, not the mutable message: a write hook can edit it in place.
+  const observerText = (source: PersistedUserTurnMessage) =>
+    extractTextFromChatContent(source.content, {
+      joinWith: "\n",
+      normalizeText: (value) => value,
+    }) ?? "";
+  let acceptedObserverText =
+    params.onApprovedMessagePersisted &&
+    params.inputAlreadyAccepted &&
+    !params.resolveInput &&
+    !params.pendingInputSources?.length &&
+    message
+      ? observerText(message)
+      : undefined;
   let blocked = false;
   let runtimePersisted = false;
   let persistedResult: UserTurnTranscriptPersistResult | undefined;
@@ -121,7 +141,6 @@ export function createUserTurnTranscriptRecorder(
   let runtimePersistencePromise: Promise<void> | undefined;
   let selfPersistencePromise: Promise<UserTurnTranscriptPersistResult | undefined> | undefined;
   let resolvedMessagePromise: Promise<PersistedUserTurnMessage | undefined> | undefined;
-  let persistedMessageNotified = false;
   let originalInputCommitted = false;
   let inputAlreadyAccepted = params.inputAlreadyAccepted === true;
   let resolvedSourceMessage: PersistedUserTurnMessage | undefined;
@@ -229,20 +248,16 @@ export function createUserTurnTranscriptRecorder(
     return pendingInput?.message ?? resolved;
   };
 
-  const notifyMessagePersisted = (persistedMessage?: PersistedUserTurnMessage) => {
-    const notificationMessage = persistedMessage ?? persistedResult?.message ?? message;
-    if (!notificationMessage || persistedMessageNotified || !params.onMessagePersisted) {
-      return;
-    }
-    persistedMessageNotified = true;
-    try {
-      void Promise.resolve(params.onMessagePersisted(notificationMessage)).catch(
-        handlePersistenceError,
-      );
-    } catch (error) {
-      handlePersistenceError(error);
-    }
-  };
+  const notifyMessagePersisted = createUserTurnPersistedNotifier({
+    ...params,
+    submittedText: (): string | undefined =>
+      admissionOwner.submittedText ??
+      (pendingInput || acceptedPendingInputId ? undefined : acceptedObserverText),
+    committed: () => persistedResult?.message,
+    fallback: () => message,
+    original: () => [resolvedSourceMessage ?? pendingInput?.message ?? message, blocked],
+    onError: handlePersistenceError,
+  });
 
   const notifyOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
     const sourceMessage = commit.message;
@@ -263,7 +278,31 @@ export function createUserTurnTranscriptRecorder(
       )
     ) {
       for (const source of params.pendingInputSources) {
-        getUserTurnTranscriptAdmissionOwner(source)?.onOriginalInputCommitted?.(commit.anchor);
+        getUserTurnTranscriptAdmissionOwner(source)?.onOriginalInputCommitted?.(
+          commit.anchor,
+          commit.sessionOccurrence,
+        );
+      }
+    }
+    if (params.pendingInputSources?.length) {
+      const sources = params.pendingInputSources;
+      const unchanged =
+        params.pendingInputSourcesAreLossless === true &&
+        isDeepStrictEqual(
+          sourceMessage.content,
+          (pendingInput?.message ?? resolvedSourceMessage ?? message)?.content,
+        );
+      for (const [index, source] of sources.entries()) {
+        try {
+          const delivered = getUserTurnTranscriptAdmissionOwner(
+            source,
+          )?.onCollectedInputCommitted?.(commit, unchanged, index, sources.length);
+          if (delivered && !unchanged) {
+            break;
+          }
+        } catch (error) {
+          handlePersistenceError(error);
+        }
       }
     }
     try {
@@ -673,6 +712,9 @@ export function createUserTurnTranscriptRecorder(
       message = applyMessageOverrides(message);
       resolvedMessagePromise = undefined;
       admissionOwner.invalidateSubmittedText();
+      if (acceptedObserverText !== undefined && message) {
+        acceptedObserverText = observerText(message);
+      }
     },
     confirmSteerTargetRunIdForPersistence: async (targetRunId, identity) => {
       const runId = normalizePersistedSteerTargetRunId(targetRunId);
@@ -800,10 +842,20 @@ export function createUserTurnTranscriptRecorder(
     markInputAccepted: () => {
       inputAlreadyAccepted = true;
     },
-    onOriginalInputCommitted: (anchor) => {
+    onCollectedInputPersisted: createCollectedInputNotifier(
+      () => [pendingInput?.message ?? resolvedSourceMessage ?? message, blocked],
+      notifyMessagePersisted,
+    ),
+    onCollectedInputCommitted: params.onCollectedInputCommitted
+      ? createCollectedInputCommitNotifier(
+          () => [pendingInput?.message ?? resolvedSourceMessage ?? message, blocked],
+          params.onCollectedInputCommitted,
+        )
+      : undefined,
+    onOriginalInputCommitted: (anchor, sessionOccurrence) => {
       const sourceMessage = pendingInput?.message ?? resolvedSourceMessage ?? message;
       if (sourceMessage) {
-        notifyOriginalInputCommitted({ message: sourceMessage, anchor });
+        notifyOriginalInputCommitted({ message: sourceMessage, anchor, sessionOccurrence });
       }
     },
     prepareMentionInvitation: params.prepareMentionInvitation,

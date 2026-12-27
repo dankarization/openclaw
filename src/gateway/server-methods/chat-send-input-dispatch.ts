@@ -29,6 +29,7 @@ import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.ty
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { continueAgentInputRecovery } from "../../state/agent-database-preparation-context.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
@@ -50,6 +51,7 @@ import {
   bindChatSendPreparedMediaCustody,
   prepareChatSendAttachments,
 } from "./chat-send-attachments.js";
+import { createChatSendCreationDefaultGuard } from "./chat-send-creation.js";
 import { createChatSendDashboardAuthority } from "./chat-send-dashboard-authority.js";
 import { readChatSendDiagnostics, startChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { handleChatSendSetupError } from "./chat-send-dispatch-errors.js";
@@ -67,6 +69,7 @@ import {
 } from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
+import type { ChatSendStorage } from "./chat-send-storage.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
 import { createChatSendPendingInputAdmission } from "./chat-send-work-admission.js";
 import { prepareChatSendAckTiming } from "./chat-server-timing.js";
@@ -83,7 +86,7 @@ export async function handleChatSendWithStorage(
   onAdmissionOwned?: () => Promise<boolean>,
   externalAuthorityAdmission?: ChatSendExternalAuthorityAdmission,
   options?: ChatSendInternalOptions,
-  storage?: { release(): void; retain(): void },
+  storage?: ChatSendStorage,
 ): Promise<void> {
   const { req, respond, context, client, hasCurrentClientAuthority, sessionMutationCommitGuard } =
     handlerOptions;
@@ -204,6 +207,15 @@ export async function handleChatSendWithStorage(
       Boolean(request.activeSteer && externalAdmissionParams.hasRestoredCronContinuation),
   });
 
+  const { initialAttendedControlUi, assertCreationDefaultCurrent } =
+    createChatSendCreationDefaultGuard({
+      cfg,
+      sessionKey,
+      client,
+      inputProvenance: systemInputProvenance,
+      getRuntimeConfig: context.getRuntimeConfig,
+      hasSession: () => Boolean(entry || committedInput),
+    });
   const admissionStartedAt = Date.now();
   const { commitInitialInput } = admission;
   let commitFreshInput = admission.localInputAdmission || commitInitialInput;
@@ -215,6 +227,7 @@ export async function handleChatSendWithStorage(
   try {
     const assertCustodyLifetimeCurrent = () => {
       admission.assertWorkAdmissionCurrent();
+      assertCreationDefaultCurrent();
       if (sessionRoutingChanged(context.getRuntimeConfig())) {
         throw new Error("Session routing changed before input admission; refresh and retry.");
       }
@@ -246,6 +259,7 @@ export async function handleChatSendWithStorage(
       },
     );
     assertInputAdmissionCurrent();
+    const titleInputPersisted = createDeferredCore<PersistedUserTurnMessage>();
     const userTurn = createGatewayChatUserTurnController({
       ...(isChatSendTextCommand(request)
         ? {
@@ -254,6 +268,7 @@ export async function handleChatSendWithStorage(
             },
           }
         : {}),
+      onApprovedMessagePersisted: (message) => titleInputPersisted.resolve(message),
       ...setup,
       client,
       commitInitialInput,
@@ -402,6 +417,8 @@ export async function handleChatSendWithStorage(
       }
     }
     let approvedInput: PersistedUserTurnMessage | undefined;
+    let titleEntry =
+      admission.admittedSessionEntry ?? admission.initialSessionEntry ?? session.entry;
     const stageInput = Boolean(
       entry?.sessionId &&
       userTurn.baseInput.display !== false &&
@@ -474,6 +491,7 @@ export async function handleChatSendWithStorage(
       });
       transcriptPhase?.finish();
       approvedInput = persistedUserTurn?.message;
+      titleEntry = persistedUserTurn?.sessionEntry ?? titleEntry;
       if (!persistedUserTurn) {
         throw new Error("Chat input was not durably admitted; refresh and retry.");
       }
@@ -728,6 +746,7 @@ export async function handleChatSendWithStorage(
         authorization: sessionMutationAuthorization,
         needsCreationBinding: needsSessionCreationBinding,
         bindOwnerSession,
+        ...(initialAttendedControlUi ? { assertCreationDefaultCurrent } : {}),
         getSessionInitializationOptions: userTurn.getSessionInitializationOptions,
       }),
       externalAuthorityAdmission,
@@ -735,6 +754,12 @@ export async function handleChatSendWithStorage(
         beginCapturedMessageInjection,
         replyContextFieldsPromise,
       },
+      titleEntry,
+      trackTitle: storage?.trackTitle,
+      titleInput:
+        commitFreshInput && approvedInput
+          ? Promise.resolve(approvedInput)
+          : titleInputPersisted.promise,
       timing: {
         chatSendAckedAtMs,
         chatSendTiming,

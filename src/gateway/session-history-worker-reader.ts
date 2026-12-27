@@ -26,6 +26,17 @@ export async function readSessionHistoryRequest(
     readOnly: true,
     deferProfileDisplay: true,
     resolveCronJobName: () => undefined,
+    prepareLinkedChannelDisplay: async (messages: readonly unknown[]) => {
+      const { prepareLinkedChannelSenderDisplay } =
+        await import("./chat-display-projection.linked-sender-preparation.js");
+      const state = readTarget.stateDatabase;
+      if (!state) {
+        return () => undefined;
+      }
+      return prepareLinkedChannelSenderDisplay(messages, {
+        source: { path: state.path, env: state.environment },
+      });
+    },
   };
   if (request.kind === "recent-usage") {
     return {

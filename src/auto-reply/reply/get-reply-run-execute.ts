@@ -24,6 +24,12 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import {
+  isMeaningfulMediaFact,
+  isMediaKind,
+  readPersistedMediaFacts,
+  resolveMediaFactKind,
+} from "../../media/media-facts.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
@@ -38,6 +44,7 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
@@ -68,6 +75,10 @@ import {
 import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import {
+  createChannelReminderAuthorityFactory,
+  resolvePersonalReminderOrigin,
+} from "./personal-reminder-origin.js";
 import {
   canOfferLogs,
   prepareProviderFailurePayload,
@@ -398,6 +409,10 @@ export async function executePreparedReplyRun(
           sender: persistChannelSender ? buildChannelUserTurnSender(sessionCtx) : undefined,
         }
       : undefined;
+  const approvedInputOccurrence = {
+    sessionId: preparedSessionState.sessionId,
+    lifecycleRevision: preparedSessionState.sessionEntry?.lifecycleRevision,
+  };
   const userTurnTranscriptRecorder =
     opts?.userTurnTranscriptRecorder ??
     (userTurnInput
@@ -419,6 +434,47 @@ export async function executePreparedReplyRun(
           }),
           errorContext: "reply user turn transcript",
           beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
+          onApprovedMessagePersisted:
+            opts?.onApprovedChannelInput && !isRoomEvent && sessionKey
+              ? (message) => {
+                  if (
+                    message["__openclaw"]?.beforeAgentRunBlocked !== undefined ||
+                    message.display === false ||
+                    message.excludeFromContext === true ||
+                    (message.provenance && message.provenance.kind !== "external_user")
+                  ) {
+                    return;
+                  }
+                  const approvedText = extractTextFromChatContent(message.content, {
+                    joinWith: "\n",
+                    normalizeText: (value) => value,
+                  });
+                  const committedText = approvedText?.trim();
+                  let text = committedText;
+                  if (!text && opts.formatApprovedChannelMedia) {
+                    const media = (readPersistedMediaFacts(message) ?? [])
+                      .filter((fact) => fact.source !== "quote" && isMeaningfulMediaFact(fact))
+                      .map((fact) => {
+                        // Persisted kinds need runtime validation. Only pass the bounded
+                        // category to the channel, even if inference used a private path.
+                        const kind = resolveMediaFactKind(fact);
+                        return { kind: isMediaKind(kind) ? kind : undefined };
+                      });
+                    if (media.length > 0) {
+                      text = opts.formatApprovedChannelMedia(media);
+                    }
+                  }
+                  if (text) {
+                    opts.onApprovedChannelInput?.({
+                      sessionKey,
+                      ...approvedInputOccurrence,
+                      text,
+                      sourceTextUnchanged:
+                        Boolean(committedText) && approvedText === userTurnTranscriptText,
+                    });
+                  }
+                }
+              : undefined,
           onMessagePersisted: isRoomEvent
             ? async () =>
                 await updateRoomEventAmbientTranscriptWatermark({
@@ -451,13 +507,50 @@ export async function executePreparedReplyRun(
   });
   const channelOwnerAuthority = getCommandOwnerAuthority(ctx);
   const { senderIsOwner } = command;
+  const personalOperator = opts?.operatorAuthority;
+  const personalRequester = getRequesterProfile(ctx);
+  const personalReminder = resolvePersonalReminderOrigin({
+    eligible: freshChannelCronAuthorityTurn && !command.senderIsOwner,
+    messageProvider,
+    operator: personalOperator,
+    requesterProfileId: personalRequester?.id,
+    sessionKey,
+    sessionId: preparedSessionState.sessionId,
+    lifecycleRevision: preparedSessionState.sessionEntry?.lifecycleRevision,
+    replyRoute,
+    originatingThreadId,
+  });
   const authorityRunId =
-    freshChannelCronAuthorityTurn && (command.senderIsOwner || personalProfileId)
+    freshChannelCronAuthorityTurn &&
+    (command.senderIsOwner || personalProfileId || personalReminder)
       ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
   const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
+  const reminderFactory = personalReminder
+    ? createChannelReminderAuthorityFactory({
+        inherited: Boolean(inheritedCronCreatorAuthorityCapability),
+        fresh: freshChannelCronAuthorityTurn,
+        messageProvider,
+        senderId: sessionCtx.SenderId,
+        accountId: replyRoute.accountId,
+        cronOwner: {
+          channel: messageProvider,
+          accountId: replyRoute.accountId,
+          senderId: normalizeOptionalString(command.senderId),
+        },
+        isCurrentChannelOwner: () => channelOwnerAuthority?.isCurrent() ?? false,
+        isCurrentPersonalRequester:
+          personalRequester && personalRequester.operatorAuthority === personalOperator
+            ? personalRequester.operatorIsCurrent
+            : undefined,
+        personalReminder,
+        personalProfileId,
+        operator: personalOperator,
+      })
+    : undefined;
   const createChannelCronAuthority =
-    !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
+    reminderFactory ??
+    (!inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
       ? createReplyCronAuthorityFactory(sessionCtx, {
           personalProfileId,
           creationSession: preparedSessionState.sessionEntry,
@@ -465,7 +558,7 @@ export async function executePreparedReplyRun(
           senderId: sessionCtx.SenderId,
           accountId: ctx.AccountId ?? sessionCtx.AccountId,
         })
-      : undefined;
+      : undefined);
   if (authorityRunId && !inheritedCronCreatorAuthorityCapability && !createChannelCronAuthority) {
     logReplyCronOwnerWithoutAuthority(sessionCtx, {
       channel: messageProvider,
@@ -717,6 +810,7 @@ export async function executePreparedReplyRun(
       extraSystemPromptTurnContext,
       sourceReplyDeliveryMode,
       bootstrapContextMode: opts?.bootstrapContextMode,
+      isolatedContext: opts?.isolatedContext,
       taskSuggestionDeliveryMode: opts?.taskSuggestionDeliveryMode,
       silentReplyPromptMode,
       extraSystemPromptStatic,

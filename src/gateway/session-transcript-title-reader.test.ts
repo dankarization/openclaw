@@ -57,6 +57,15 @@ async function writeSqliteMessages(
 }
 
 describe("session transcript title hydration", () => {
+  test("skips held recording text when selecting the first title source", async () => {
+    const scope = await writeSqliteMessages("reader-title-held-recording", [
+      user("Unsent note", { excludeFromContext: true }),
+      user("Accepted note"),
+      assistant("Answer"),
+    ]);
+    expectTitle(scope, "Accepted note", "Answer");
+  });
+
   test("selects usable tasks without contaminating the list cache with command metadata", async () => {
     const scope = await writeSqliteMessages("reader-title-command-source", [
       user("/status"),

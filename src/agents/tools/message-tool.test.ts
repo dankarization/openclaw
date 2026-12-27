@@ -600,6 +600,8 @@ describe("poll vote echo guard", () => {
   it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
     ["accounts", {}, { accountId: "secondary" }],
     ["delivery targets", { chatGuid: "iMessage;-;+15559998888" }, {}],
+    ["threads", { threadId: "thread-1" }, { threadId: "thread-2" }],
+    ["thread and top-level", { threadId: "thread-1" }, { threadId: null }],
     [
       "conflicting fields",
       { target: currentChat, chatGuid: "iMessage;-;+15559998888" },
@@ -624,6 +626,19 @@ describe("poll vote echo guard", () => {
 
     expect(result.details).not.toMatchObject({ status: "suppressed" });
     expect(mocks.dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("suppresses an echo in the same explicit thread", async () => {
+    const tool = createPollVoteTool();
+    await castBlueVote(tool, { threadId: "thread-1" });
+    const result = await tool.execute("send", {
+      action: "send",
+      channel: "imessage",
+      message: "Blue",
+      threadId: "thread-1",
+    });
+    expect(result.details).toMatchObject({ status: "suppressed", reason: "poll_vote_echo" });
+    expect(mocks.dispatch).toHaveBeenCalledOnce();
   });
 
   it("consumes the guard on the first same-route visible send", async () => {
@@ -2322,6 +2337,10 @@ it.each([false, true])(
         messageActionTurnCapability: token,
         agentAccountId: "forged-account",
         requesterSenderId: "forged-sender",
+        currentThreadTs: "ambient-thread",
+        currentMessageId: "ambient-message",
+        hasRepliedRef: { value: true },
+        replyToMode: "all",
         ...routing,
       },
       action: { target: "discord:123", message: "hi" },
@@ -2346,6 +2365,62 @@ it.each([false, true])(
         currentChatType: "channel",
       },
     });
-    expect(call?.toolContext).toMatchObject({ ...routing, skipCrossContextDecoration: true });
+    expect(call?.toolContext).toMatchObject({ ...source, skipCrossContextDecoration: true });
+    expect(call?.toolContext?.currentThreadTs).toBeUndefined();
+    expect(call?.toolContext?.currentMessageId).toBeUndefined();
+    expect(call?.toolContext?.replyToMode).toBeUndefined();
+    expect(call?.toolContext?.hasRepliedRef).toBeUndefined();
+  },
+);
+
+it.each([
+  { name: "same target and thread", ambientTarget: "123", ambientThread: "42", shares: true },
+  { name: "another target", ambientTarget: "999", ambientThread: "42", shares: false },
+  { name: "another thread", ambientTarget: "123", ambientThread: "99", shares: false },
+])(
+  "shares first-reply state only with the current source ($name)",
+  async ({ ambientTarget, ambientThread, shares }) => {
+    mockSendResult({ to: "discord:123" });
+    const identity = {
+      agentId: "main",
+      runId: "first-reply",
+      sessionKey: "agent:main:discord:channel:123",
+      sessionId: "first-reply-session",
+    };
+    const token = mintMessageActionTurnCapability({
+      ...identity,
+      requesterAccountId: "default",
+      toolContext: {
+        currentChannelProvider: "discord",
+        currentChannelId: "123",
+        currentMessagingTarget: "123",
+        currentThreadTs: "42",
+        replyToMode: "first",
+      },
+    });
+    mintedTurnCapabilities.push(token);
+    const hasRepliedRef = { value: true };
+    const call = await executeSend({
+      toolOptions: {
+        agentId: identity.agentId,
+        agentSessionKey: identity.sessionKey,
+        runId: identity.runId,
+        sessionId: identity.sessionId,
+        messageActionTurnCapability: token,
+        agentAccountId: "default",
+        currentChannelProvider: "discord",
+        currentChannelId: ambientTarget,
+        currentMessagingTarget: ambientTarget,
+        currentThreadTs: ambientThread,
+        hasRepliedRef,
+      },
+      action: { target: "discord:123", message: "hi" },
+    });
+    expect(call?.toolContext).toMatchObject({
+      currentChannelId: "123",
+      currentThreadTs: "42",
+      replyToMode: "first",
+    });
+    expect(call?.toolContext?.hasRepliedRef).toBe(shares ? hasRepliedRef : undefined);
   },
 );

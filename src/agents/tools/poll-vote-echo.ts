@@ -1,7 +1,10 @@
 import { normalizeOptionalStringifiedId } from "@openclaw/normalization-core/string-coerce";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { PreparedMessageToolCatalog } from "../../channels/plugins/message-action-discovery.js";
-import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
+import type {
+  ChannelMessageActionName,
+  ChannelThreadingToolContext,
+} from "../../channels/plugins/types.public.js";
 import { resolveActionDeliveryTargetAlias } from "../../infra/outbound/message-action-spec.js";
 import { normalizeAccountId } from "../../routing/session-key.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -89,8 +92,8 @@ export function resolvePollVoteEchoRoute(params: {
   args: Record<string, unknown>;
   channel?: string | null;
   accountId?: string;
-  currentChannelId?: string;
-  currentMessagingTarget?: string;
+  currentAccountId?: string;
+  toolContext?: ChannelThreadingToolContext;
   preparedMessageToolCatalog?: PreparedMessageToolCatalog;
 }): string | undefined {
   const channel = normalizeMessageChannel(params.channel);
@@ -119,12 +122,36 @@ export function resolvePollVoteEchoRoute(params: {
   if (new Set(targets).size > 1) {
     return undefined;
   }
+  const accountId = normalizeAccountId(params.accountId);
+  const currentTargets =
+    channel === normalizeMessageChannel(params.toolContext?.currentChannelProvider) &&
+    accountId === normalizeAccountId(params.currentAccountId)
+      ? [params.toolContext?.currentMessagingTarget, params.toolContext?.currentChannelId]
+          .map(normalizeOptionalStringifiedId)
+          .filter((value): value is string => value !== undefined)
+      : [];
   const target = targets[0];
-  const currentTargets = new Set(
-    [params.currentMessagingTarget, params.currentChannelId].filter((value): value is string =>
-      Boolean(value),
-    ),
-  );
-  const routeTarget = !target || currentTargets.has(target) ? "<current-source>" : target;
-  return `${channel}\0${normalizeAccountId(params.accountId ?? "default")}\0${routeTarget}`;
+  const isCurrentTarget = currentTargets.length > 0 && (!target || currentTargets.includes(target));
+  const routeTarget = isCurrentTarget ? currentTargets[0] : target;
+  if (!routeTarget) {
+    return undefined;
+  }
+  const explicitThread = normalizeOptionalStringifiedId(params.args.threadId);
+  const aliasThread = normalizeOptionalStringifiedId(params.args.messageThreadId);
+  const topLevel = params.args.topLevel === true || params.args.threadId === null;
+  if (
+    (explicitThread && aliasThread && explicitThread !== aliasThread) ||
+    (topLevel && (explicitThread || aliasThread))
+  ) {
+    return undefined;
+  }
+  const thread =
+    explicitThread ??
+    aliasThread ??
+    (!topLevel && isCurrentTarget ? params.toolContext?.currentThreadTs : undefined);
+  const replyTo = normalizeOptionalStringifiedId(params.args.replyTo);
+  if (replyTo && replyTo !== thread) {
+    return undefined;
+  }
+  return JSON.stringify([channel, accountId, routeTarget, thread ?? null]);
 }

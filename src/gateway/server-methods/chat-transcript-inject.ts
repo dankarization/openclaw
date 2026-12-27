@@ -67,6 +67,7 @@ type InjectedTranscriptAppendOptions = Pick<
 > & {
   storePath: string | undefined;
   sessionId: string;
+  expectedRequestedRow?: SessionTranscriptTurnPersistOptions["expectedRequestedRow"];
   sessionKey: string;
   agentId?: string;
   message: string;
@@ -207,6 +208,7 @@ export async function appendInjectedAssistantMessageToTranscript(
     const turn = await persistSessionTranscriptTurn(scope, {
       ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
       expectedSessionId: params.expectedSessionId,
+      expectedRequestedRow: params.expectedRequestedRow,
       expectedLifecycleRevision,
       updateMode: "inline",
       onMessageCommitted: commandMessage

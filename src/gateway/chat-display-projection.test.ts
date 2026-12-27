@@ -20,6 +20,7 @@ import {
   projectChatDisplayMessages,
   projectChatDisplayMessagesWithState,
 } from "./chat-display-projection.js";
+import { prepareLinkedChannelSenderDisplay } from "./chat-display-projection.linked-sender-preparation.js";
 import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.js";
 
 const text = (value: string) => ({ type: "text", text: value });
@@ -488,6 +489,106 @@ it("refreshes cached profile aliases without rewriting non-profile or unresolved
   expect(projected.slice(2)).toEqual(messages.slice(2));
 });
 
+it("requires exact attestation and historical requester agreement for channel presentation", async () => {
+  const identity = {
+    type: "observation",
+    id: "native-id",
+    pluginId: "telegram",
+    accountId: "default",
+    senderKind: "human",
+  };
+  const origin = { sessionKey: "agent:main:linked", operatorProfileId: "old-profile" };
+  const row = (fields: Record<string, unknown> = {}) =>
+    userRow("Channel message", {
+      senderId: identity.id,
+      senderIdentity: identity,
+      requesterOrigin: origin,
+      senderDisplayProfileId: "injected-profile",
+      senderDisplayName: "Injected",
+      ...fields,
+    });
+  const messages = [
+    row(),
+    row({
+      requesterOrigin: {
+        ...origin,
+        operatorProfileId: "gateway-owner",
+        delegatedCreatorProfileId: "old-profile",
+      },
+    }),
+    row({ requesterOrigin: { ...origin, delegatedCreatorProfileId: null } }),
+    row({ requesterOrigin: { ...origin, delegatedCreatorProfileId: "other" } }),
+    row({ senderIdentity: { ...identity, senderKind: "unknown" } }),
+    row({ requesterOrigin: { ...origin, operatorProfileId: "other" } }),
+    row({ requesterOrigin: undefined }),
+    row({ senderIdentity: { ...identity, accountId: "other" } }),
+    row({ senderIdentity: { ...identity, pluginId: "discord" } }),
+    row({ senderIdentity: { ...identity, senderKind: "bot" } }),
+    row({ senderIdentity: undefined }),
+    row({ requesterOrigin: { ...origin, operatorProfileId: "gateway-owner" } }),
+    { ...row(), provenance: { kind: "internal_system" } },
+  ];
+  const before = structuredClone(messages);
+  const readDisplays = vi.fn(
+    async () =>
+      new Map([
+        [0, { id: "canonical", displayName: "Current name", hasAvatar: true, avatarRevision: "1" }],
+      ]),
+  );
+  const resolveLinkedChannelSenderDisplay = await prepareLinkedChannelSenderDisplay(messages, {
+    readDisplays,
+  });
+  const result = projectChatDisplayMessages(messages, { resolveLinkedChannelSenderDisplay });
+  expect(result[0]).toMatchObject({
+    __openclaw: {
+      senderIdentity: identity,
+      senderDisplayProfileId: "canonical",
+      senderDisplayName: "Current name",
+      senderProfileAvatarUrl: "/api/users/canonical/avatar?v=1",
+    },
+  });
+  expect(result[1]?.["__openclaw"]).toMatchObject({
+    senderIdentity: identity,
+    senderDisplayProfileId: "canonical",
+    senderDisplayName: "Current name",
+  });
+  for (const message of result.slice(2)) {
+    expect(message["__openclaw"]).not.toHaveProperty("senderDisplayProfileId");
+    expect(message["__openclaw"]).not.toHaveProperty("senderDisplayName");
+  }
+  for (const message of result) {
+    expect(message["__openclaw"]).not.toHaveProperty("requesterOrigin");
+  }
+  expect(projectChatDisplayMessages(result, { resolveLinkedChannelSenderDisplay })).toEqual(result);
+  const copied = structuredClone(result);
+  expect(
+    projectChatDisplayMessages(copied, { resolveLinkedChannelSenderDisplay })[0]?.["__openclaw"],
+  ).not.toHaveProperty("senderDisplayProfileId");
+  expect(readDisplays).toHaveBeenCalledTimes(1);
+  expect(readDisplays).toHaveBeenCalledWith(
+    [
+      {
+        profileId: "old-profile",
+        identity: { channelId: "telegram", accountId: "default", senderId: identity.id },
+      },
+      {
+        profileId: "other",
+        identity: { channelId: "telegram", accountId: "default", senderId: identity.id },
+      },
+      {
+        profileId: "old-profile",
+        identity: { channelId: "telegram", accountId: "other", senderId: identity.id },
+      },
+      {
+        profileId: "old-profile",
+        identity: { channelId: "discord", accountId: "default", senderId: identity.id },
+      },
+    ],
+    undefined,
+  );
+  expect(messages).toEqual(before);
+});
+
 it("matches later audio against text left by an earlier supplement", () => {
   const marker = { textSha256: createHash("sha256").update("same").digest("hex") };
   const firstAudio = { type: "audio", url: "https://example.test/first.mp3" };
@@ -679,6 +780,51 @@ it.each([
     ).toEqual(toolRows(result));
   },
 );
+
+it.each([
+  { toolName: "exec", reason: "user_steer", status: "running", interrupted: true },
+  { toolName: "bash", reason: "user_steer", status: "running", interrupted: true },
+  { toolName: "exec", reason: "abort", status: "running", interrupted: false },
+  { toolName: "exec", reason: "user_steer", status: "failed", interrupted: false },
+  { toolName: "read", reason: "user_steer", status: "running", interrupted: false },
+])(
+  "projects only the bounded exec steering receipt ($toolName $reason $status)",
+  ({ toolName, reason, status, interrupted }) => {
+    const result = toolResult(toolName, { content: "Command output", isError: true });
+    const input = toolRows({
+      ...result,
+      details: {
+        status: "interrupted",
+        reason,
+        partialResult: { status, aggregated: "private output", sessionId: "private-process-id" },
+      },
+    });
+    const projected = interrupted
+      ? {
+          ...result,
+          details: {
+            status: "interrupted",
+            reason: "user_steer",
+            partialResult: { status: "running" },
+          },
+        }
+      : result;
+    expect(sanitizeChatHistoryMessages(input, 256)).toEqual(toolRows(projected));
+  },
+);
+
+it.each([
+  { partialResult: { status: "running", exitCode: 7 } },
+  { partialResult: { status: "running", exit_code: 7 } },
+  { exit_code: 7, partialResult: { status: "running" } },
+])("does not project steering as the reason for an exited command (%j)", (details) => {
+  const result = toolResult("exec", { content: "Command output", isError: true });
+  const input = toolRows({
+    ...result,
+    details: { status: "interrupted", reason: "user_steer", ...details },
+  });
+  expect(sanitizeChatHistoryMessages(input, 256)).toEqual(toolRows(result));
+});
 
 it.each([{ maxChars: 32 }, { maxChars: 8_000, toolResultMaxChars: 32 }])(
   "caps nested output once, preserves literal text, and removes private media (%j)",

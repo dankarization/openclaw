@@ -128,7 +128,17 @@ The ElevenLabs plugin fills missing speech fields for `talk.provider`, the sole 
 
 ### Plugin prompt-modification permission
 
-Doctor copies explicit `true` and `false` values to `allowPromptModification`. Conflicting or invalid values stop the repair; fix the reported keys and rerun Doctor. Inspection responses keep the `grants.hooks.allowPromptInjection` field for API compatibility.
+Doctor preserves explicit `true` and `false` values when moving the permission to
+`allowPromptModification`. Conflicting or invalid values stop the repair. Fix the
+reported keys and rerun Doctor.
+
+When the two keys contain opposite booleans, runtime reads quarantine the
+affected optional plugin. Its hooks and capabilities stay inactive until you
+repair the conflict. The core Gateway can still start with an otherwise valid
+configuration. Runtime quarantine leaves the source config, includes and
+last-known-good backup intact. Explicit validation and writes still reject the
+conflict. Other invalid or retired values remain validation errors. Doctor keeps
+active legacy prompt policy when an include needs repair. Inspection responses keep `grants.hooks.allowPromptInjection` for API compatibility.
 
 ### Code Mode executor
 

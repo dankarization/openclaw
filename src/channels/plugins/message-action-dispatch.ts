@@ -341,7 +341,13 @@ function prepareMessageActionReadContext(
     enforcement.kind === "provider-owned" &&
     enforcement.fenced &&
     !ctx.messageActionAuthorization?.scheduled &&
-    ctx.toolContext === undefined &&
+    (ctx.toolContext === undefined ||
+      (normalizeMessageChannel(ctx.toolContext.currentChannelProvider) === "webchat" &&
+        ctx.toolContext.currentChannelId === undefined &&
+        ctx.toolContext.currentMessagingTarget === undefined &&
+        ctx.toolContext.currentGraphChannelId === undefined &&
+        ctx.toolContext.currentThreadTs === undefined &&
+        ctx.toolContext.currentMessageId === undefined)) &&
     ctx.requesterAccountId === undefined
       ? ctx.messageActionAuthorization?.assertDashboardReadCurrent
       : undefined;

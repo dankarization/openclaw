@@ -13,6 +13,7 @@ import { isUserMessage, resolvePersistedUserTurnMessage } from "./user-turn-tran
 import { preparePersistedUserTurnMessageForTranscriptWrite } from "./user-turn-transcript.metadata.js";
 import type {
   PersistUserTurnTranscriptParams,
+  UserTurnOriginalInputCommit,
   UserTurnTranscriptPersistResult,
   UserTurnTranscriptTarget,
   UserTurnTranscriptTargetResolver,
@@ -64,6 +65,20 @@ export async function resolveCommittedUserTurnTranscript(
   return admittedUserTurnResult(committed, params.logicalTurnId ?? randomUUID(), params.sessionKey);
 }
 
+function originalInputCommit(
+  message: PersistedUserTurnMessage,
+  anchor: UserTurnOriginalInputCommit["anchor"],
+  entry: CommittedUserTurnTranscript["sessionEntry"],
+): UserTurnOriginalInputCommit {
+  return {
+    message,
+    anchor,
+    ...(entry?.sessionId === anchor.sessionId
+      ? { sessionOccurrence: { lifecycleRevision: entry.lifecycleRevision } }
+      : {}),
+  };
+}
+
 export async function persistUserTurnTranscript(
   params: PersistUserTurnTranscriptParams & {
     onCommitted?: (
@@ -76,7 +91,7 @@ export async function persistUserTurnTranscript(
   if (!message) {
     return undefined;
   }
-  let committedWithoutAnchor = false;
+  let committedWithoutAnchor: { entry: CommittedUserTurnTranscript["sessionEntry"] } | undefined;
 
   const turn = await persistSessionTranscriptTurn(
     {
@@ -111,9 +126,11 @@ export async function persistUserTurnTranscript(
           return;
         }
         if (result.anchor) {
-          params.onOriginalInputCommitted?.({ message: result.message, anchor: result.anchor });
+          params.onOriginalInputCommitted?.(
+            originalInputCommit(result.message, result.anchor, committedTurn?.sessionEntry),
+          );
         } else {
-          committedWithoutAnchor = true;
+          committedWithoutAnchor = { entry: committedTurn?.sessionEntry };
         }
       },
       messages: [
@@ -155,7 +172,9 @@ export async function persistUserTurnTranscript(
     return undefined;
   }
   if (committedWithoutAnchor && appended.appended) {
-    params.onOriginalInputCommitted?.({ message: appended.message, anchor: appended.admission });
+    params.onOriginalInputCommitted?.(
+      originalInputCommit(appended.message, appended.admission, committedWithoutAnchor.entry),
+    );
   }
 
   return appended;

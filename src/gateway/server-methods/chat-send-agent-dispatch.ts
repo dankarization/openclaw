@@ -29,7 +29,6 @@ import {
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
-import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
@@ -44,7 +43,6 @@ import {
 import { getOperationBackendRunIds } from "../../sessions/session-controller.state.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
-import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
@@ -58,8 +56,11 @@ import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
 import { projectChatCommandDisplay } from "./chat-command-display.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
-import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
-import { readChatSendReplyPayload } from "./chat-send-command-replies.js";
+import * as dashboardTitle from "./chat-send-background.js";
+import {
+  readChatSendReplyPayload,
+  type DeliveredChatSendReply,
+} from "./chat-send-command-replies.js";
 import { createChatSendDashboardReadAdmission } from "./chat-send-dashboard-authority.js";
 import {
   createChatSendDispatchErrorLifecycle,
@@ -109,7 +110,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   const progressRefresh = isProgressCardRefreshInputProvenance(request.systemInputProvenance);
   const {
     activeRunAbort,
-    admittedSessionId,
     chatSendTraceAttributes,
     gatewayWorkAdmission,
     messageInjectionTarget,
@@ -137,7 +137,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   const { beginCapturedMessageInjection, replyContextFieldsPromise } = injection;
   let messageInjectionAttempt: Awaited<ReturnType<typeof beginCapturedMessageInjection>>;
 
-  const titleTurn = createDeferredCore();
+  const titleTurn = createDeferredCore<readonly DeliveredChatSendReply[]>();
 
   let agentRunStarted = false;
   let replyDispatchRun: ReplyDispatchRun | undefined;
@@ -338,44 +338,15 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  const titleScope = { agentId, cfg, context, sessionKey };
-  if (userTurn.titleInput) {
-    void userTurn.titleInput.then(({ anchor, message }) => {
-      if (anchor.sessionKey !== sessionKey) {
-        return;
-      }
-      const attachmentsByRef = new Map(
-        attachments.offloadedRefs.map((ref) => [
-          ref.mediaRef,
-          request.normalizedAttachments[ref.sourceIndex],
-        ]),
-      );
-      const normalizedAttachments =
-        readPersistedMediaFacts(message)?.flatMap(({ url, contentType }) => {
-          const attachment = url && attachmentsByRef.get(url);
-          return attachment ? [{ mimeType: contentType, content: attachment.content }] : [];
-        }) ?? [];
-      const rawMessage =
-        extractTextFromChatContent(message.content, {
-          joinWith: "\n",
-          normalizeText: (text) => text,
-        }) ?? "";
-      scheduleChatDashboardSessionTitle(
-        {
-          ...titleScope,
-          admittedSessionId: anchor.sessionId,
-          storePath: anchor.storePath,
-          request: { rawMessage, normalizedAttachments },
-        },
-        titleTurn.promise,
-      );
-    });
-  } else {
-    scheduleChatDashboardSessionTitle(
-      { ...titleScope, admittedSessionId, storePath, request },
-      titleTurn.promise,
-    );
-  }
+  const titleRequest = dashboardTitle.makeApprovedChatDashboardSessionTitleRequest(
+    params,
+    titleTurn.promise,
+  );
+  dashboardTitle.scheduleApprovedChatDashboardSessionTitle(
+    titleRequest,
+    titleTurn.promise,
+    dashboardTitle.scheduleChatDashboardSessionTitle,
+  );
   const dispatch = replyDispatch
     .runAgentMediaTranscript<DispatchFromConfigResult>(dispatchAdmission, () =>
       measureDiagnosticsTimelineSpan(
@@ -530,6 +501,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   onSessionPrepared: (binding) => {
                     phase?.mark("preparation");
                     admission.onSessionPrepared(binding);
+                    if (binding.sessionKey === sessionKey && !titleRequest.entry) {
+                      titleRequest.preparedSession ??= binding;
+                    }
                     replyDispatch.notePreparedSession(binding);
                     void recordSessionOperatorSource({
                       agentId,
@@ -878,8 +852,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     try {
       await dispatch;
     } finally {
-      titleTurn.resolve();
-      await dispatchErrorLifecycle.finalize();
+      // Retain the naming fence through error-finalization input persistence.
+      await dispatchErrorLifecycle
+        .finalize()
+        .finally(() => titleTurn.resolve(replyDispatch.deliveredReplies));
+      // Terminal lifecycle can precede owner release; publish exact liveness after cleanup.
       emitSessionsChanged(
         context,
         { sessionKey, agentId, reason: "agent.input.settled" },

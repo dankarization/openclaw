@@ -407,7 +407,7 @@ export function createChatSendMessageInjectionStarter(params: {
           orchestratorProfileId: params.sourceRef.adapter.createSessionsAsUser?.profileId,
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
-          steeringTiming: input.steer?.timing,
+          steeringTiming: followup ? undefined : input.steer?.timing,
           isInboundUserMessage: true,
           waitForAutomation,
           ...(ctx.ApprovalReviewerDeviceId

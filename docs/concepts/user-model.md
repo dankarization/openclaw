@@ -253,6 +253,13 @@ A linked person can:
 Linked senders with effective `operator.admin` gain channel-owner authority. Without operator roles, an administrative `gateway.auth.identityScopes` grant suffices. Unlinking, demotion or removing admin scope revokes this authority. Explicit `commands.ownerAllowFrom` entries remain independent. See [Operator scopes](/gateway/operator-scopes).
 </Warning>
 
+Chat displays a linked human sender with the profile's presentation only when the current exact link agrees with the message's recorded canonical requester. The channel identity and source indicator remain intact. This association is computed when reading messages, not written into history or used for permissions. Unlinking stops the association on subsequent reads, and relinking to another person does not relabel earlier messages. Unsupported historical rows and Shared Owner remain separate.
+
+Shared-credential WebUI access can continue work with a channel participant in
+the same active session. With collaborative steering disabled, both sides need
+current owner authority and any required access grant. The shared credential
+remains unattributed to any person.
+
 Channel policies and command allowlists still apply. Linking does not merge people, assign session ownership, or change session visibility. A managed update keeps the grant it started with; see [Restart handoff](/cli/update/how-updates-run#restart-handoff). Downgrading disables recognition of these links without deleting them.
 
 ### Connect your own channel account

@@ -79,6 +79,17 @@ Select **+** beside the composer for attachments and session capabilities. Chat 
 
 For videos exceeding either limit, choose **Compress to fit**. The local copy preserves orientation, capped at 1920 pixels on the longest edge and 30 fps. File and remaining batch limits apply. Nothing uploads until you send. Remove the file to cancel. If **Retry compression** fails, trim the video, choose a smaller file or switch browsers.
 
+Compression and attachment preparation show separate progress. If either fails, the tile shows the reason and a short error code without filenames or codec exception text.
+
+The viewer includes images from the loaded part of the current conversation.
+Use the arrow buttons or Left/Right keys to step through them, or select a
+thumbnail in the bottom strip to jump directly. The current thumbnail stays
+highlighted and scrolls into view. Thumbnails load small previews as they become
+visible; browsing does not fetch earlier conversation history. Local files and
+third-party URLs without bounded previews show numbered placeholders instead
+of downloading unselected originals. Select a placeholder to view that image
+through its normal access checks.
+
 #### Video preparation compatibility
 
 Compression is local pre-upload preparation, separate from the Gateway's [playback renditions](/nodes/media-playback#lazy-playback-renditions). A playable original does not prove that the browser can compress it.
@@ -155,7 +166,9 @@ Recordings share 16 MiB per message. Lower provider and attachment limits apply.
 
 ### Voice dictation
 
-Turn **Audio recordings** off to always dictate. Click the microphone to start and again to keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
+If transcription fails, **Retry** uses the same recording and **Save WAV** saves it locally. The number identifies the recording. Saving does not send the audio. **Discard** removes the failed recording.
+
+With **Audio recordings** off, click the microphone to dictate into the draft and again to stop and keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
 
 If the connection drops while dictating in an existing chat, the Gateway can finish transcribing received audio. Reopen the conversation in the same browser and account to recover the text into the composer. The Gateway holds it in memory for up to 30 minutes; it does not survive a Gateway restart. Recovery never sends a message.
 
@@ -502,7 +515,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ### Follow-ups while the agent is working
 
-Ordinary sends keep their order. **Queue** waits until the reply ends. **Steer** sends your correction after the current step. If it needs a separate turn, it goes first when the reply ends.
+Ordinary sends keep their order. **Queue** waits until the reply ends. **Steer** sends your correction after the current step. With Steer saved as your default, an ordinary send waits for the foreground command to return. Choose **Send now** on the pending correction to release a supported wait and let the command continue in the background. If it needs a separate turn, it goes first when the reply ends.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**. With **Enter** set to send, **Cmd/Ctrl+Enter** does the opposite for one message.
 

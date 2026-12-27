@@ -229,7 +229,7 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
   </Accordion>
 
   <Accordion title="DM topic auto-naming">
-    For private chats with bot topics enabled, OpenClaw can generate a topic name from the first eligible non-command message. `channels.telegram.autoTopicLabel` is enabled by default; it does not rename group forum topics.
+    In private chats with bot topics enabled, OpenClaw can name an implicit topic from the first eligible non-command message. It retries on a later task if initial naming fails and preserves established titles during initial naming. `channels.telegram.autoTopicLabel` is enabled by default and applies only to private topics. OpenClaw can refine an automatically generated name once, after six further eligible task messages. Explicitly named topics and sessions take priority. Telegram identifies implicit titles. OpenClaw can also recover older unnamed topics that still use the `New Thread` placeholder. For refinement, short excerpts of approved messages are temporarily kept in the topic cache and cleared before the attempt or when the name changes.
 
     - `false` disables automatic naming.
     - `true` uses the built-in naming prompt.
@@ -328,6 +328,18 @@ openclaw message send --channel telegram --target -1001234567890:topic:42 --mess
 
   </Accordion>
 </AccordionGroup>
+
+### Automatic names for private topics
+
+With `autoTopicLabel` enabled, the first ordinary message can name an implicit
+private topic. If the attempt fails, a later task can retry. After six follow-up
+task messages, the utility model checks the current title once and keeps it if it
+still fits, including a title you edited manually.
+
+`/reset` keeps the title while clearing context. The next ordinary message compares
+its task with that title before deciding whether to change it; an intervening
+`/model` command does not consume this comparison. See
+[automatic session names](/concepts/session#automatic-session-names).
 
 ### Bot-created forum topics
 

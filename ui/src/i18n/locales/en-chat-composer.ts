@@ -350,8 +350,10 @@ const catalog = {
       retryCompressionForAttachment: "{action} for attachment {position} of {count}: {name}",
       compressionHint: "Compress a smaller copy on this device. The original is unchanged.",
       compressing: "Compressing · {progress}%",
+      preparingVideo: "Preparing attachment · {progress}%",
+      compressionDiagnostic: "Error code: {code}",
       compressionUnsupported:
-        "This browser can’t compress this video. Attach a smaller video instead.",
+        "This browser cannot compress this video. Try a smaller file or another browser.",
       compressionTooLarge: "Video is still too large. Try a smaller file.",
       compressionFailed: "Couldn’t compress this video. Try again.",
       showInTextField: "Show in text field",

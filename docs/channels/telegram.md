@@ -28,6 +28,7 @@ Telegram is production-ready for bot DMs and groups via grammY. Long polling is 
 - [Telegram message behavior](/channels/telegram/messaging) — runtime model, stream previews, commands, reply tags, send limits, forum topics and per-topic agents, reactions, config writes, error replies, and OpenClaw notifications.
 - [Telegram rich messages and media](/channels/telegram/rich-messages-and-media) — rich messages, inline buttons, message actions, polls, exec approvals, widgets, media, and stickers.
 - [Telegram transports](/channels/telegram/transports) — long polling and webhook mode compared.
+- [Telegram Guest Mode](/channels/telegram/guest-mode) — opt-in, isolated text replies from chats where the bot is not a member.
 - [Telegram Control UI Mini App](/channels/telegram/mini-app) — open the Control UI inside Telegram with `/controlui`.
 - [Telegram troubleshooting](/channels/troubleshooting-teams-slack-telegram#telegram) — silent groups, missing commands, rejected tokens, and unstable polling.
 

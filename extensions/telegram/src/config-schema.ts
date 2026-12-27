@@ -87,6 +87,7 @@ const TelegramTopicSchema = z
     requireMentionInBotThreads: z.boolean().optional(),
     ingest: z.boolean().optional(),
     disableAudioPreflight: z.boolean().optional(),
+    echoTranscript: z.boolean().optional(),
     groupPolicy: GroupPolicySchema.optional(),
     skills: z.array(z.string()).optional(),
     enabled: z.boolean().optional(),
@@ -101,6 +102,7 @@ const TelegramGroupSchema = buildGroupEntrySchema({
   requireMentionInBotThreads: z.boolean().optional(),
   ingest: z.boolean().optional(),
   disableAudioPreflight: z.boolean().optional(),
+  echoTranscript: z.boolean().optional(),
   groupPolicy: GroupPolicySchema.optional(),
   topics: z.record(z.string(), TelegramTopicSchema.optional()).optional(),
   errorPolicy: TelegramErrorPolicySchema,
@@ -127,6 +129,7 @@ const AutoTopicLabelSchema = z
 
 const TelegramDirectSchema = z
   .object({
+    echoTranscript: z.boolean().optional(),
     dmPolicy: DmPolicySchema.optional(),
     tools: ToolPolicySchema,
     toolsBySender: ToolPolicyBySenderSchema,
@@ -181,6 +184,15 @@ const TelegramAccountSchemaBase = z
   .object({
     ...accountShape,
     joinIntro: z.boolean().optional(),
+    guestMode: z
+      .object({
+        enabled: z.boolean().optional(),
+        allowFrom: z
+          .array(z.union([z.string().regex(/^[1-9][0-9]*$/), z.number().int().positive().safe()]))
+          .optional(),
+      })
+      .strict()
+      .optional(),
     execApprovals: buildChannelExecApprovalsSchema(z.union([z.string(), z.number()])),
     commands: ProviderCommandsSchema,
     customCommands: z.array(TelegramCustomCommandSchema).optional(),

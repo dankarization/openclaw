@@ -12,6 +12,7 @@ import type {
 } from "./composer-dictation-recovery.ts";
 import type {
   ComposerDictationDelivery,
+  ComposerDictationSession,
   ComposerDictationSessions,
   placeComposerDictation,
 } from "./composer-dictation-session.ts";
@@ -84,7 +85,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   get transcribing(): boolean {
-    return Boolean(this.dictation?.size);
+    return Boolean(this.dictation?.transcribing);
   }
 
   get locksComposer(): boolean {
@@ -141,6 +142,39 @@ export class ComposerDictationOwner extends EventTarget {
     );
   }
 
+  get failedRecording() {
+    return this.dictation?.recovery;
+  }
+
+  discardRecovery(): void {
+    const session = this.failedRecording;
+    if (session) {
+      this.dictation?.retire(false, session);
+      this.releasePlayback();
+      this.pendingCommitsChanged();
+    }
+  }
+
+  get canRetry(): boolean {
+    return Boolean(
+      this.failedRecording && !this.failedRecording.retrying && !this.active && this.canStart(),
+    );
+  }
+
+  async retry(): Promise<boolean> {
+    const session = this.failedRecording;
+    if (!session || !this.canRetry) {
+      return false;
+    }
+    return (
+      (await this.complete(
+        session,
+        true,
+        session.retry(this.playback, () => this.cancel()),
+      )) === true
+    );
+  }
+
   startDirect(recording?: ComposerRecording): boolean {
     if (this.phase !== "idle" || !this.canStart()) {
       return false;
@@ -152,6 +186,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   update(options: ComposerDictationOwnerOptions): void {
+    const couldRetry = this.canRetry;
     if (
       this.options.client !== options.client ||
       this.options.sessionKey !== options.sessionKey ||
@@ -166,6 +201,9 @@ export class ComposerDictationOwner extends EventTarget {
     const disconnected = this.options.connected && !options.connected;
     this.options = options;
     this.syncRecovery();
+    if (couldRetry !== this.canRetry) {
+      this.dispatchEvent(new Event("change"));
+    }
     if (!options.connected) {
       const recovering =
         this.dictation?.markGatewayDisconnected() ||
@@ -262,7 +300,9 @@ export class ComposerDictationOwner extends EventTarget {
           !this.locksComposer &&
           !this.transcribing &&
           this.options.canRestore?.() !== false,
-        (restored) => {
+        (restored, recordingId) => {
+          this.dictation?.retireRecovered(recordingId);
+          this.syncCancellationListeners();
           if (restored) {
             this.options.onRecovered?.();
           }
@@ -284,7 +324,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   private readonly handleDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || (this.phase === "idle" && !this.transcribing)) {
+    if (event.key !== "Escape" || (this.phase === "idle" && !this.dictation?.size)) {
       return;
     }
     event.preventDefault();
@@ -435,14 +475,22 @@ export class ComposerDictationOwner extends EventTarget {
       void session.cancel(options.preserveRecovery).catch(() => undefined);
       return Promise.resolve(false);
     }
-    const committed = dictation.commit(session, wasActive).then((result) => {
-      if (result === "deferred" && this.recovery) {
+    return this.complete(session, wasActive);
+  }
+
+  private complete(
+    session: ComposerDictationSession,
+    wasActive: boolean,
+    result?: Promise<string>,
+  ): Promise<boolean | "deferred"> {
+    const committed = this.dictation!.commit(session, wasActive, result).then((outcome) => {
+      if (outcome === "deferred" && this.recovery) {
         void this.refreshRecovery(this.recovery);
       }
       this.releasePlayback();
       this.pendingCommitsChanged();
       this.recovery?.controller?.resume();
-      return result;
+      return outcome;
     });
     this.pendingCommitsChanged();
     return committed;
@@ -472,7 +520,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   private syncCancellationListeners(): void {
-    if (this.phase !== "idle" || this.transcribing) {
+    if (this.phase !== "idle" || this.dictation?.size) {
       if (this.cancellationListeners) {
         return;
       }

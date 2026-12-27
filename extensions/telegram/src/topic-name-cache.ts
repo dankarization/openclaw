@@ -2,10 +2,13 @@ import { createHash } from "node:crypto";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
+import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import type { ConversationLabelRefinementState } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
+import type { ConversationLabelRefinementState as TelegramLabelRefinementState } from "./bot-topic-label-refinement-state.js";
 import { getTelegramRuntime } from "./runtime.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
@@ -15,18 +18,26 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 type TopicEntry = {
   name: string;
+  isNameImplicit?: boolean;
+  isNameExplicit?: boolean;
+  refinement?: TelegramLabelRefinementState;
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
   closed?: boolean;
+  labelState?: ConversationLabelRefinementState;
+  nameRevision?: number;
   updatedAt: number;
 };
+
+type TopicPatch = Partial<Omit<TopicEntry, "updatedAt">>;
 
 type TopicNameStore = Map<string, TopicEntry>;
 
 type TopicNameStoreState = {
   lastUpdatedAt: number;
   store: TopicNameStore;
+  writes: KeyedAsyncQueue;
   hydratePromise?: Promise<void>;
   persistentStore: PluginStateKeyedStore<TopicEntry>;
 };
@@ -106,6 +117,7 @@ function getTopicStoreState(scope?: string): TopicNameStoreState {
   const next: TopicNameStoreState = {
     lastUpdatedAt: 0,
     store: new Map(),
+    writes: new KeyedAsyncQueue(),
     persistentStore: getTelegramRuntime().state.openKeyedStore<TopicEntry>({
       namespace,
       maxEntries: TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES,
@@ -144,34 +156,141 @@ function nextUpdatedAt(scope?: string): number {
 export async function updateTopicName(
   chatId: number | string,
   threadId: number | string,
-  patch: Partial<Omit<TopicEntry, "updatedAt">>,
+  patch: TopicPatch,
   scope?: string,
 ): Promise<void> {
+  await writeTopicName(chatId, threadId, patch, scope);
+}
+
+export async function updateTopicNameIfRevision(
+  chatId: number | string,
+  threadId: number | string,
+  patch: TopicPatch,
+  scopeOrRevision: string | number | null | undefined,
+  revisionOrScope?: number | string | null,
+  options?: { clearLabelState?: boolean },
+): Promise<boolean> {
+  const revisionFirst = typeof scopeOrRevision === "number" || scopeOrRevision === null;
+  const scope = revisionFirst ? revisionOrScope : scopeOrRevision;
+  const expectedRevision = revisionFirst ? scopeOrRevision : revisionOrScope;
+  if (typeof expectedRevision !== "number" && expectedRevision !== null) {
+    return false;
+  }
+  return await writeTopicName(
+    chatId,
+    threadId,
+    patch,
+    typeof scope === "string" ? scope : undefined,
+    expectedRevision,
+    options,
+  );
+}
+
+async function writeTopicName(
+  chatId: number | string,
+  threadId: number | string,
+  change: TopicPatch | ((current: TopicEntry | undefined) => TopicPatch),
+  scope?: string,
+  expectedRevision?: number | null,
+  options?: { clearLabelState?: boolean },
+): Promise<boolean> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
-  const existing = state.store.get(key);
-  const iconColor = patch.iconColor ?? existing?.iconColor;
-  const iconCustomEmojiId = patch.iconCustomEmojiId ?? existing?.iconCustomEmojiId;
-  const closed = patch.closed ?? existing?.closed;
-  const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
-  const merged: TopicEntry = {
-    name: patch.name ?? existing?.name ?? "",
-    updatedAt: nextUpdatedAt(scope),
-    ...(iconColor !== undefined ? { iconColor } : {}),
-    ...(iconCustomEmojiId !== undefined ? { iconCustomEmojiId } : {}),
-    ...(closed !== undefined ? { closed } : {}),
-    ...(creatorUserId !== undefined ? { creatorUserId } : {}),
-  };
-  if (!merged.name) {
-    return;
-  }
-  state.store.set(key, merged);
-  await state.persistentStore.register(key, merged);
-  const evictedKey = evictOldest(state.store);
-  if (evictedKey) {
-    await state.persistentStore.delete(evictedKey);
-  }
+  return state.writes.enqueue(key, async () => {
+    const existing = state.store.get(key);
+    if (
+      expectedRevision !== undefined &&
+      (existing ? (existing.nameRevision ?? 0) : null) !== expectedRevision
+    ) {
+      return false;
+    }
+    const patch = typeof change === "function" ? change(existing) : change;
+    const refinement =
+      patch.refinement ?? (patch.name !== undefined ? undefined : existing?.refinement);
+    const iconColor = patch.iconColor ?? existing?.iconColor;
+    const iconCustomEmojiId = patch.iconCustomEmojiId ?? existing?.iconCustomEmojiId;
+    const closed = patch.closed ?? existing?.closed;
+    const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
+    const labelState =
+      options?.clearLabelState || (patch.name !== undefined && patch.isNameExplicit)
+        ? undefined
+        : (patch.labelState ?? existing?.labelState);
+    // A name update supersedes creation provenance, including a human edit.
+    const isNameImplicit =
+      patch.name !== undefined
+        ? patch.isNameImplicit
+        : (patch.isNameImplicit ?? existing?.isNameImplicit);
+    const isNameExplicit =
+      patch.name !== undefined
+        ? patch.isNameExplicit
+        : (patch.isNameExplicit ?? existing?.isNameExplicit);
+    const nameRevision =
+      patch.name !== undefined ? (existing?.nameRevision ?? 0) + 1 : existing?.nameRevision;
+    const merged: TopicEntry = {
+      name: patch.name ?? existing?.name ?? "",
+      updatedAt: nextUpdatedAt(scope),
+      ...(nameRevision !== undefined ? { nameRevision } : {}),
+      ...(refinement !== undefined ? { refinement } : {}),
+      ...(labelState !== undefined ? { labelState } : {}),
+      ...(isNameImplicit !== undefined ? { isNameImplicit } : {}),
+      ...(isNameExplicit ? { isNameExplicit } : {}),
+      ...(iconColor !== undefined ? { iconColor } : {}),
+      ...(iconCustomEmojiId !== undefined ? { iconCustomEmojiId } : {}),
+      ...(closed !== undefined ? { closed } : {}),
+      ...(creatorUserId !== undefined ? { creatorUserId } : {}),
+    };
+    if (!merged.name) {
+      return false;
+    }
+    await state.persistentStore.register(key, merged);
+    state.store.set(key, merged);
+    const evictedKey = evictOldest(state.store);
+    if (evictedKey) {
+      await state.persistentStore.delete(evictedKey);
+    }
+    return true;
+  });
+}
+
+/** Returns a snapshot without refreshing access time or mutating persisted metadata. */
+export async function getTopicLabelMetadata(
+  chatId: number | string,
+  threadId: number | string,
+  scope?: string,
+): Promise<
+  | {
+      name: string;
+      nameRevision: number;
+      isNameImplicit?: boolean;
+      isNameExplicit?: boolean;
+      labelState?: ConversationLabelRefinementState;
+      legacyUnnamed?: true;
+      refinement?: TelegramLabelRefinementState;
+    }
+  | undefined
+> {
+  const state = getTopicStoreState(scope);
+  await hydrateTopicStoreState(state);
+  const entry = state.store.get(cacheKey(chatId, threadId));
+  return entry
+    ? {
+        name: entry.name,
+        nameRevision: entry.nameRevision ?? 0,
+        isNameImplicit: entry.isNameImplicit,
+        isNameExplicit: entry.isNameExplicit,
+        labelState: entry.labelState,
+        ...(entry.name === "New Thread" &&
+        entry.nameRevision === undefined &&
+        entry.isNameImplicit === undefined &&
+        !entry.isNameExplicit &&
+        !entry.labelState &&
+        !entry.refinement
+          ? { legacyUnnamed: true as const }
+          : {}),
+        ...(entry.refinement ? { refinement: entry.refinement } : {}),
+      }
+    : undefined;
 }
 
 export async function getTopicName(
@@ -182,26 +301,36 @@ export async function getTopicName(
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
-  const entry = state.store.get(key);
-  if (entry) {
-    entry.updatedAt = nextUpdatedAt(scope);
-    await state.persistentStore.register(key, entry);
-  }
-  return entry?.name;
+  return state.writes.enqueue(key, async () => {
+    const entry = state.store.get(key);
+    if (!entry) {
+      return undefined;
+    }
+    const touched = { ...entry, updatedAt: nextUpdatedAt(scope) };
+    await state.persistentStore.register(key, touched);
+    state.store.set(key, touched);
+    return entry.name;
+  });
 }
 
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Pick<TopicEntry, "name" | "creatorUserId" | "iconColor" | "iconCustomEmojiId">,
+  creation: Pick<
+    TopicEntry,
+    "name" | "isNameImplicit" | "creatorUserId" | "iconColor" | "iconCustomEmojiId"
+  >,
   scope?: string,
 ): Promise<void> {
-  const state = getTopicStoreState(scope);
-  await hydrateTopicStoreState(state);
-  const patch = state.store.has(cacheKey(chatId, threadId))
-    ? { creatorUserId: creation.creatorUserId }
-    : { ...creation, closed: false };
-  await updateTopicName(chatId, threadId, patch, scope);
+  await writeTopicName(
+    chatId,
+    threadId,
+    (current) =>
+      current
+        ? { creatorUserId: creation.creatorUserId }
+        : { ...creation, isNameExplicit: creation.isNameImplicit !== true, closed: false },
+    scope,
+  );
 }
 
 export async function getTopicCreatorUserId(

@@ -41,6 +41,7 @@ import {
   resolveTelegramConversationRoute,
 } from "./conversation-route.js";
 import { enforceTelegramDmAccess } from "./dm-access.js";
+import { getTelegramAdoptedDmThreadId } from "./dm-topic-adopt.js";
 import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
@@ -95,6 +96,7 @@ export type TelegramMessageContext = {
   ackReactionPromise: Promise<boolean> | null;
   statusReactionController: TelegramStatusReactionController | null;
   accountId: string;
+  bufferedMessages?: TelegramMessageContextOptions["bufferedMessages"];
   pluginCommandDispatch?: TelegramMessageContextOptions["pluginCommandDispatch"];
 };
 
@@ -317,7 +319,9 @@ export const buildTelegramMessageContext = async ({
 
   const botHasTopicsEnabled =
     (threadSpec.scope === "dm" &&
-      (msg.is_topic_message === true || isTelegramForumTopicTitleUpdate(msg))) ||
+      (msg.is_topic_message === true ||
+        isTelegramForumTopicTitleUpdate(msg) ||
+        getTelegramAdoptedDmThreadId(msg) !== undefined)) ||
     resolveTelegramBotHasTopicsEnabled(primaryCtx.me);
   route = applyTelegramTargetSession({
     cfg,
@@ -583,6 +587,7 @@ export const buildTelegramMessageContext = async ({
     ackReactionPromise,
     statusReactionController,
     accountId: account.accountId,
+    ...(options?.bufferedMessages ? { bufferedMessages: options.bufferedMessages } : {}),
     ...(options?.pluginCommandDispatch
       ? { pluginCommandDispatch: options.pluginCommandDispatch }
       : {}),

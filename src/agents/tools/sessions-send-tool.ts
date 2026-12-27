@@ -13,8 +13,8 @@ import type { AnyAgentTool } from "./common.js";
 import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import {
+  describePlacedSessionsSendTool,
   PlacedSessionsSendSchema,
-  PLACED_SESSIONS_SEND_DESCRIPTION,
 } from "./sessions-placement-tool-contract.js";
 import { executeSessionsSend } from "./sessions-send-executor.js";
 import { sendFailure } from "./sessions-send-helpers.js";
@@ -38,6 +38,9 @@ const SESSIONS_SEND_UNREAD_NOTE =
   "Sent, but not confirmed as read yet. Do not send it again while that run is active. sessions_history may not show it yet, so a missing entry does not mean it was lost. If that run fails or is stopped first, it may not be delivered.";
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
+  const config = opts?.config ?? getRuntimeConfig();
+  const preferActivePeer = config.messages?.agentCoordination === "steer-first";
+  const agentCoordinationSteer = config.messages?.agentCoordination === "steer" || preferActivePeer;
   const retain = createSelfHeldSendRetainer(opts, (options, args) =>
     executeSessionsSendWithDeadline(options, "retained", args),
   );
@@ -46,10 +49,11 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     name: "sessions_send",
     displaySummary: SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
     description: opts?.workerPlacement
-      ? PLACED_SESSIONS_SEND_DESCRIPTION
+      ? describePlacedSessionsSendTool(agentCoordinationSteer)
       : describeSessionsSendTool({
-          allowThreadTargets:
-            (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
+          allowThreadTargets: config.tools?.sessions?.allowThreadTargets === true,
+          agentCoordinationSteer,
+          preferActivePeer,
         }),
     parameters: opts?.workerPlacement
       ? PlacedSessionsSendSchema

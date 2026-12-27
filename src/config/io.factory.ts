@@ -1,6 +1,7 @@
 import path from "node:path";
 import { root } from "../infra/fs-safe.js";
 import { withoutFileLogging } from "../logging/state.js";
+import { hasPluginPolicyQuarantine } from "../plugins/config-policy-quarantine.js";
 import { cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import { createConfigIoContext, type ConfigIoContext } from "./io.context.js";
 import { captureConfigHealthStateStore } from "./io.health-state.js";
@@ -108,7 +109,12 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
       if (resolveIsConfigReadOnly(deps.env)) {
         return false;
       }
-      if (!snapshot.exists || !snapshot.valid || typeof snapshot.raw !== "string") {
+      if (
+        !snapshot.exists ||
+        !snapshot.valid ||
+        hasPluginPolicyQuarantine(snapshot) ||
+        typeof snapshot.raw !== "string"
+      ) {
         return false;
       }
       const polluted = collectPollutedSecretPlaceholders(snapshot.parsed);

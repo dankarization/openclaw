@@ -59,6 +59,37 @@ const failedMessage = (seq: number) => ({
 });
 
 describe("SessionHistorySseState", () => {
+  test("appends incrementally after a linked channel message without trusting new display fields", async () => {
+    const metadata = {
+      seq: 1,
+      senderIdentity: {
+        type: "observation",
+        pluginId: "telegram",
+        accountId: "default",
+        id: "42",
+        senderKind: "human",
+      },
+      senderDisplayProfileId: "alex",
+      senderDisplayName: "Alex",
+      senderProfileAvatarUrl: "/api/users/alex/avatar?v=1",
+    };
+    const existing = { ...userTextMessage("From Telegram", 1), __openclaw: metadata };
+    const state = newState([existing]);
+    for (const seq of [2, 3]) {
+      const appended = await appendAssistantText(state, "Reply", seq);
+      expect(appended?.messageSeq).toBe(seq);
+      expect(appended?.shouldRefresh).toBeUndefined();
+    }
+    const next = await appendMessage(
+      state,
+      { ...existing, __openclaw: { ...metadata, seq: 4 } },
+      4,
+    );
+    expect(next?.messageSeq).toBe(4);
+    expect(next?.message?.["__openclaw"]).not.toHaveProperty("senderDisplayProfileId");
+    expect(state.snapshot().messages[0]).toEqual(existing);
+  });
+
   test("seeds inline sequence from the completed snapshot watermark", async () => {
     const messages = [assistantTextMessage("fresh snapshot message", 2)];
     const state = newState(messages, { rawTranscriptSeq: 4 });

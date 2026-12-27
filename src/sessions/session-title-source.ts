@@ -5,13 +5,37 @@ import { resolveSkillCommandInvocation } from "../skills/discovery/chat-command-
 import type { SkillCommandSpec } from "../skills/types.js";
 
 export const SESSION_TITLE_SOURCE_MAX_CHARS = 1_000;
+export const SESSION_TITLE_OPENING_MAX_CHARS = SESSION_TITLE_SOURCE_MAX_CHARS / 2;
+
+const titleWords = new Intl.Segmenter(undefined, { granularity: "word" });
+
+export function isThinTitleOpening(message: string): boolean {
+  const text = message.trim();
+  if (!text) {
+    return false;
+  }
+  const withoutLinks = text.replace(
+    /\[[^\]\n]*\]\(https?:\/\/[^\s)]+\)|<https?:\/\/[^\s>]+>|https?:\/\/[^\s<>]+/gi,
+    "",
+  );
+  if (withoutLinks !== text) {
+    return !/[\p{L}\p{N}]/u.test(withoutLinks);
+  }
+  let words = 0;
+  for (const segment of titleWords.segment(text)) {
+    if (segment.isWordLike && ++words === 4) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function resolveSessionTitleSource(
   message: string,
   skillCommands: SkillCommandSpec[] = [],
 ): string | null {
   const text = stripInboundMetadata(message).trim();
-  const source = text.startsWith("/")
+  const source = /^\/[\w-]+(?:@[\w]+)?(?:\s|$)/u.test(text)
     ? resolveSkillCommandInvocation({ commandBodyNormalized: text, skillCommands })?.args?.trim()
     : text;
   return boundedTitleSource(source);

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveSessionCreationVisibility } from "../../../config/sessions/creation-visibility.js";
 import { acquireSessionActorStorage } from "../../../config/sessions/session-actor-storage-acquisition.js";
 import {
   runWithSessionActorStorage,
@@ -99,6 +100,8 @@ export async function createInitialSubagentSession(input: {
     ReturnType<typeof resolveSpawnAdmission>,
     { ok: true }
   >["childSessionPatch"];
+  /** Captured at spawn; this surface fact is not an execution grant. */
+  personalReminderSurface?: boolean;
   inheritedToolAllowlist?: string[];
   inheritedToolDenylist?: string[];
   inheritedToolPolicySource?: SessionEntry["inheritedToolPolicySource"];
@@ -129,6 +132,7 @@ export async function createInitialSubagentSession(input: {
     ...(subagentRole ? { subagentRole } : {}),
     blindPrompt: params.blind ? true : undefined,
     inheritedToolPolicyVersion: 1,
+    ...(params.personalReminderSurface ? { personalReminderSurface: true } : {}),
     ...(params.delegatedToolPolicy ? { delegatedToolPolicy: params.delegatedToolPolicy } : {}),
     ...(params.inheritedToolPolicySource
       ? { inheritedToolPolicySource: params.inheritedToolPolicySource }
@@ -335,6 +339,12 @@ export async function createInitialSubagentSession(input: {
                     : {}),
                   ...childSessionIdentity,
                   ...(toolUsageRankingSeed ? { toolUsageRankingSeed } : {}),
+                  ...resolveSessionCreationVisibility(
+                    params.cfg,
+                    params.childSessionKey,
+                    parentEntry,
+                  ),
+                  // Stamp after all request patches so model input cannot create a grant.
                   ...parentLineage,
                   ...(parentEntry?.visibility === "draft" ? { visibility: "draft" as const } : {}),
                   ...(parentEntry?.skillLibrarySelections

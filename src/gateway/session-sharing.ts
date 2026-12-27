@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
+import { canReadSessionAccess } from "../config/sessions/session-access.js";
 import {
   getSessionActorStorageBinding,
   runWithSessionActorStorage,
@@ -9,12 +10,15 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
+import { isInProcessDelegatedSessionRun } from "./in-process-session-run.js";
 import {
   authorizeGatewaySessionCreation,
   operatorSessionCap,
   resolveGatewayOperatorRoleActor,
 } from "./operator-role-policy.js";
 import type { SessionMutationAuthorization } from "./server-methods/types.js";
+import { authorizeSessionSourceCreation } from "./session-create-source-access.js";
+import { prepareSessionCreatorProfile } from "./session-creator.js";
 import * as methods from "./session-method-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { createSessionParticipationAuthorization } from "./session-participation-authorization.js";
@@ -23,6 +27,7 @@ import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
+  VISIBILITY_AUTHORIZED_METHODS,
   expectedSessionMutationTargetError,
   resolveRequiredSessionMutationTargets,
   createSessionCreationAuthorizationRecorder,
@@ -34,7 +39,6 @@ import {
   resolveSessionMutationWriteRoute,
   resolveOwnSessionProfileAuthorization,
   sessionMutationTargetChanged,
-  VISIBILITY_AUTHORIZED_METHODS,
   type AuthorizedSessionMutationTarget,
   type SessionMutationAuthorizationParams,
 } from "./session-sharing-authorization.js";
@@ -45,12 +49,13 @@ import {
   authorizeSessionAgentRun,
   authorizeSessionMutationTargetPolicy,
   hiddenSessionNotFound,
-  resolveIncognitoSessionSharingTarget,
   sharingIdentity,
+  resolveIncognitoSessionSharingTarget,
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
 import { captureSessionMutationRouting } from "./session-sharing-preparation.js";
 import {
+  createSessionDirectEntryFilter,
   createSessionListEntryFilter,
   createSessionSharingInputAuthority,
   createSessionSharingConsumption,
@@ -83,6 +88,7 @@ export {
   canReceiveSessionEvent,
   prepareSessionSharing,
   prepareProjectedSessionSharing,
+  createSessionDirectEntryFilter,
   createSessionListEntryFilter,
   createProfileSessionEntryFilter,
 } from "./session-sharing-read.js";
@@ -119,6 +125,12 @@ export function resolveSessionMutationAuthorization(
     memoryBinding ? runWithSessionActorStorage(memoryBinding, run) : run();
   const authorizesRead =
     resolveSessionMethodScope(params.method, params.requestParams) === "operator.sessions.read";
+  const directRead = [
+    "sessions.describe",
+    "sessions.get",
+    "sessions.preview",
+    "chat.history",
+  ].includes(params.method);
   if (!requestPreparation.requiresSessionFacts || params.method === "sessions.list") {
     return { error: null };
   }
@@ -147,6 +159,18 @@ export function resolveSessionMutationAuthorization(
       ? preparedPolicy(cfg)?.sessionCap
       : operatorSessionCap(params.client, cfg);
   const participation = createSessionParticipationAuthorization(params);
+  const isDelegatedSessionRun = (target: SessionSharingTarget | null) =>
+    target !== null &&
+    !params.participationRequired &&
+    !params.participantRunAuthority?.participationCeiling &&
+    !params.client?.internal?.operatorRunAuthority?.participationCeiling &&
+    !target.entry.delegatedOperatorSource &&
+    isInProcessDelegatedSessionRun(
+      params.method,
+      params.requestParams,
+      params.client?.internal?.operatorRunAuthority,
+      target,
+    );
   const authorizeTargetPolicy = (
     targetRef: SessionMutationTarget,
     target: SessionSharingTarget | null,
@@ -155,6 +179,29 @@ export function resolveSessionMutationAuthorization(
     projection?: SessionRowProjection,
     members?: readonly string[],
   ) => {
+    const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
+    const membershipKnown = Boolean(
+      identity && policy && (consuming.sharing || members !== undefined),
+    );
+    const storedAccess = target && policy?.accessForTarget(target).storedMemberAccess;
+    if (!target && (methods.mayCreateSessionTarget(params.method) || authorizesAgentRun)) {
+      const canonicalKey = resolveSessionMutationWriteRoute(cfg, targetRef).canonicalKey;
+      const sourceError = authorizeSessionSourceCreation(
+        {
+          cfg,
+          operatorRoleActor: params.client
+            ? resolveGatewayOperatorRoleActor(params.client)
+            : { kind: "system" },
+          requestingOperatorScopes: params.client?.connect?.scopes,
+        },
+        canonicalKey,
+      );
+      if (sourceError) {
+        return params.method === "sessions.send" || params.method === "sessions.steer"
+          ? hiddenSessionNotFound(canonicalKey)
+          : sourceError;
+      }
+    }
     const participantTarget = resolveParticipantRunTarget(params, target);
     const error =
       (target && authorizesAgentRun && !participantTarget
@@ -167,12 +214,61 @@ export function resolveSessionMutationAuthorization(
         sessionKey: targetRef.sessionKey,
         target,
       });
-    if (participantTarget && participantTarget !== "child") {
-      return error;
+    // Participation grants must preserve both main's bounded invitation and the explicit ACL.
+    const participationAccessError = () => {
+      if (!target || error || !target.entry.access) {
+        return error;
+      }
+      const fallbackFilter = policy
+        ? policy.entryFilter
+        : createSessionListEntryFilter({ cfg, client: params.client });
+      if (!fallbackFilter) {
+        return null; // The established system/admin/owner boundary is unrestricted.
+      }
+      const identity = sharingIdentity(
+        params.client,
+        resolveGatewayOperatorRoleActor(params.client),
+      );
+      const matches = policy?.isCreator ?? prepareSessionCreatorProfile(identity?.id);
+      return canReadSessionAccess(cfg, target.canonicalKey, target.entry, matches)
+        ? null
+        : hiddenSessionNotFound(target.canonicalKey);
+    };
+    if (
+      (participantTarget && participantTarget !== "child") ||
+      (membershipKnown && !storedAccess && isDelegatedSessionRun(target))
+    ) {
+      return participationAccessError();
     }
     const participating = participation.authorize({ targetRef, target, policy, error });
     if (participating) {
-      return participating.error;
+      return participating.error ?? participationAccessError();
+    }
+    if (target && !error) {
+      const identity = sharingIdentity(
+        params.client,
+        resolveGatewayOperatorRoleActor(params.client),
+      );
+      const filter = policy
+        ? directRead
+          ? policy.directEntryFilter
+          : policy.entryFilter
+        : (directRead ? createSessionDirectEntryFilter : createSessionListEntryFilter)({
+            cfg,
+            client: params.client,
+          });
+      const visible = policy
+        ? directRead
+          ? policy.canReadDirectTarget(target)
+          : policy.canReadTarget(target)
+        : filter?.(
+            target.canonicalKey,
+            target.entry,
+            resolveSessionSharingMembership(target, identity?.id, members, projection),
+          ) !== false;
+      if (!visible) {
+        return hiddenSessionNotFound(target.canonicalKey);
+      }
     }
     if (
       error ||
@@ -182,13 +278,19 @@ export function resolveSessionMutationAuthorization(
     ) {
       return error;
     }
-    const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
-    if (authorizesRead) {
+    if (authorizesRead || directRead) {
       const entryFilter = policy
-        ? policy.entryFilter
-        : createSessionListEntryFilter({ cfg, client: params.client });
+        ? directRead
+          ? policy.directEntryFilter
+          : policy.entryFilter
+        : (directRead ? createSessionDirectEntryFilter : createSessionListEntryFilter)({
+            cfg,
+            client: params.client,
+          });
       const visible = policy
-        ? policy.canReadTarget(target)
+        ? directRead
+          ? policy.canReadDirectTarget(target)
+          : policy.canReadTarget(target)
         : entryFilter?.(
             target.storeKey,
             target.entry,
@@ -288,7 +390,8 @@ export function resolveSessionMutationAuthorization(
             "projection" in resolved ? resolved.projection : undefined,
           ),
         ) !== false
-      )
+      ) &&
+      !isDelegatedSessionRun(target)
     ) {
       return { error: hiddenSessionNotFound(targetRef.sessionKey) };
     }
@@ -350,20 +453,22 @@ export function resolveSessionMutationAuthorization(
     ) {
       return { error: hiddenSessionNotFound(targetRef.sessionKey) };
     }
-    const policy = preparedPolicy(getPolicyConfig());
+    const cfg = getPolicyConfig();
+    const policy = preparedPolicy(cfg);
     const error =
       expectedSessionMutationTargetError(params.expectedTarget, target, params.method) ??
       authorizeTargetPolicy(
         targetRef,
         target,
-        getPolicyConfig(),
+        cfg,
         policy,
         "projection" in resolved ? resolved.projection : undefined,
       ) ??
       authorizeOwnSessionMutation({
         client: params.client,
         target,
-        expectedProfileId: participation.ceiling ? undefined : ownSessionProfileId,
+        expectedProfileId:
+          participation.ceiling || isDelegatedSessionRun(target) ? undefined : ownSessionProfileId,
         isCreator: policy?.isCreator,
       });
     if (error) {
@@ -537,14 +642,12 @@ export function resolveSessionMutationAuthorization(
     const ownershipError = authorizeOwnSessionMutation({
       client: params.client,
       target: current,
-      expectedProfileId: participation.ceiling ? undefined : ownSessionProfileId,
+      expectedProfileId:
+        participation.ceiling || isDelegatedSessionRun(current) ? undefined : ownSessionProfileId,
       isCreator: policy?.isCreator,
     });
     if (ownershipError) {
       throw new SessionMutationAuthorizationChangedError(ownershipError);
-    }
-    if (!current) {
-      return;
     }
     const error = authorizeTargetPolicy(
       targetRef,
@@ -557,7 +660,9 @@ export function resolveSessionMutationAuthorization(
     if (error) {
       throw new SessionMutationAuthorizationChangedError(error);
     }
-    admittedInput.bindCurrentEffect();
+    if (bindSessionIdentity && current) {
+      admittedInput.bindCurrentEffect();
+    }
   };
   const chatTarget =
     params.method === "chat.send" && authorizedTargets.length === 1 && !talkSessionTarget

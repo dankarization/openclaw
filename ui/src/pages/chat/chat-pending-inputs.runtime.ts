@@ -163,7 +163,12 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
+    const page = reconcilePendingInputPage(
+      state,
+      result.pendingInputs,
+      result.inputReceipts,
+      inputRunIds,
+    );
     if (view.queuedInputs === queuedAtRequest) {
       view.queuedInputs = reconcileQueuedInputs(
         state,

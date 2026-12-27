@@ -3,6 +3,7 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { isExplicitCliSelection } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
+import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import {
@@ -270,6 +271,13 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         }
         const { plan } = runOptions;
         const candidateAgentRuntime = plan.runtime;
+        if (
+          turn.opts?.isolatedContext &&
+          (useCliExecution || candidateAgentRuntime !== "openclaw")
+        ) {
+          const message = `Strictly isolated replies are not supported by runtime ${candidateAgentRuntime}; no model request was sent.`;
+          throw new AgentHarnessPreflightError(message, { userMessage: message });
+        }
         assertCronRuntimeAuthorityCandidate({
           authority: candidateRun.scheduledAutomation?.job.runtimeAuthority,
           candidateRuntime: candidateAgentRuntime,

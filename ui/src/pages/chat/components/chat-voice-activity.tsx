@@ -182,7 +182,13 @@ export function ComposerDictationStatus(props: {
   readDictation: () => ComposerDictationOwner | undefined;
 }) {
   return (
-    <Show when={props.readDictation()?.active || props.readDictation()?.transcribing}>
+    <Show
+      when={
+        props.readDictation()?.active ||
+        props.readDictation()?.transcribing ||
+        props.readDictation()?.failedRecording
+      }
+    >
       <ChatLazyBoundary>
         <ActiveDictationStatus readDictation={props.readDictation} />
       </ChatLazyBoundary>

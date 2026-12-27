@@ -100,6 +100,8 @@ export type GatewayRunLoopParams = {
   completeBoot?: (completion: GatewayBootLifecycleCompletion) => void | Promise<void>;
   onProcessResourcesSettled?: (outcome: "drained" | "retained") => void;
   onRestartStartupFailure?: GatewayRestartStartupFailureHandler;
+  /** Refuse an ordinary restart before closing the serving runtime. Updates own admission separately. */
+  beforeRestart?: () => Promise<void>;
 };
 
 export function createGatewayRestartRecovery(

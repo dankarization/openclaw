@@ -337,6 +337,15 @@ other entries denies the whole namespace. After a write with an unknown outcome,
 reads stay denied until the host confirms the committed state. Ordinary
 descriptive reads are not affected.
 
+Authority-denial errors distinguish `identity-unavailable-after-unknown` from
+`overlapping-publication-pending`. Their `identityRef` correlates the same database
+within one process without exposing its path, plugin scope, or stored values; it
+changes after restart. Settlement and installation fields describe publication
+state, not native transaction completion. `committed=unconfirmed` never means the
+write rolled back or that replay is safe. Each diagnostic asks you to wait for the
+pending publication to settle or for committed-state confirmation, and not to
+replay a write while its outcome is uncertain.
+
 Custom store adapters return `undefined`; use the adapter's own reader. A failed
 prepared read is a denial, never permission to use an older value. Keep your
 account, session, and other security checks.

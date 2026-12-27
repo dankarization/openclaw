@@ -216,6 +216,17 @@ export type GetReplyOptions = {
   imageOrder?: PromptImageOrderEntry[];
   media?: MediaFact[];
   onPreparedAgentRunStart?: (start: PreparedAgentRunStart) => unknown;
+  /** An approved, visible channel input after transcript persistence. */
+  onApprovedChannelInput?: (input: {
+    sessionKey: string;
+    sessionId: string;
+    lifecycleRevision: string | undefined;
+    text: string;
+    /** The committed text equals the exact input presented for approval. */
+    sourceTextUnchanged?: boolean;
+  }) => void;
+  /** Project only approved media categories, without filenames, paths or captions. */
+  formatApprovedChannelMedia?: (media: readonly Pick<MediaFact, "kind">[]) => string;
   onRestartResumeSaved?: RestartResumeNotice;
   /**
    * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Supported through 2026-12-31. Removal in the first January 2027 stable release.
@@ -256,6 +267,8 @@ export type GetReplyOptions = {
   fastModeOverride?: FastMode;
   fastModeAutoOnSecondsOverride?: number;
   bootstrapContextMode?: "full" | "lightweight";
+  /** One-shot public input: no history, workspace/context hooks or tools. Unsupported runtimes fail closed. */
+  isolatedContext?: true;
   disableTools?: boolean;
   toolsAllow?: string[];
   deferWorkspaceBootstrap?: true;

@@ -299,4 +299,6 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
 ### Inbound attachments that fail to download
 
-A message's attachments share two minutes for lookup and download, and replied-to media gets two more. If one fails, OpenClaw still delivers the message: the agent sees `[media unavailable: download failed]`, and the chat gets "⚠️ Failed to download media. Please try again." Other photos of an album still arrive. Send the failed attachment again to retry.
+A message's attachments share two minutes for lookup and download, and replied-to media gets two more. For an explicitly configured loopback `apiRoot` with `trustedLocalFileRoots`, each `getFile` request has a 150-second deadline, and attachments and replied-to media each have a separate 630-second batch budget for lookups and downloads. The public Bot API and loopback without trusted roots keep the 30-second `getFile` deadline and two-minute batch budgets.
+
+If one fails, OpenClaw still delivers the message: the agent sees `[media unavailable: download failed]`, and the chat gets "⚠️ Failed to download media. Please try again." Other photos of an album still arrive. Send the failed attachment again to retry.

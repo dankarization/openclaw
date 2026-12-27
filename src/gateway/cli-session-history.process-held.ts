@@ -8,6 +8,7 @@ import type {
   ChatHistoryDisplayResult,
 } from "../config/sessions/session-history-types.js";
 import { createChatHistoryRecoveryProjection } from "./chat-display-projection.core.js";
+import { readLinkedChannelDisplayFacts } from "./chat-display-projection.linked-sender-preparation.js";
 import { projectChatHistoryWithReplies } from "./chat-history-reply-messages.js";
 import type { ProcessHeldCliHistoryRequest } from "./cli-session-history.process-held.worker.js";
 import { prepareSessionHistorySubagentFacts } from "./session-history-delta-visibility.js";
@@ -117,7 +118,12 @@ async function readProcessHeldCliHistoryQuery(
           }
         },
       );
-      return { input: { result: readResult, facts }, timeoutMs: 60_000 };
+      // Only the host has custody of this retained transcript. Prepare exact facts
+      // before worker-side sanitation discards the recorded requester.
+      const linkedDisplays = await readLinkedChannelDisplayFacts(messages);
+      requestSignal.throwIfAborted();
+      assertCurrent();
+      return { input: { result: readResult, facts, linkedDisplays }, timeoutMs: 60_000 };
     },
     signal,
   );

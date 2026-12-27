@@ -499,6 +499,12 @@ merges the external transcript.
 without waiting for the model catalog; load `models.list` separately when it has no
 model facts.
 
+For `chat.inject`, pass `sessionId` and `expectedLifecycleRevision` from
+`chat.history.sessionInfo` to target the selected session even across resets.
+Use `null` for an observed absent revision. If either value changes, the request
+fails with `details.reason: "session-changed"`. Check the destination again
+before retrying. Omitting both fields keeps unconditional injection.
+
 Pages hold up to 512 KiB of messages; `maxBytes` can lower that. Send one of these as
 `cursor`, instead of `offset` or `messageId`:
 

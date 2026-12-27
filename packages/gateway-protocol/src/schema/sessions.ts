@@ -13,11 +13,12 @@ import {
   ChatHistoryParamsSchema,
 } from "./logs-chat.js";
 import { PluginJsonValueSchema } from "./plugin-json-value.js";
-import { NonEmptyString, SessionLabelString } from "./primitives.js";
+import { NonEmptyString } from "./primitives.js";
 import { SessionOwnerSchema } from "./sessions-row.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 export * from "./sessions-create.js";
+export * from "./sessions-groups.js";
 export * from "./sessions-communication.js";
 export * from "./sessions-involvement.js";
 export * from "./sessions-activity-summary.js";
@@ -412,66 +413,6 @@ export const SessionsAssignOwnerResultSchema = closedObject({
   owner: SessionOwnerSchema,
 });
 
-export const SessionsGroupsListParamsSchema = closedObject({});
-
-export const SessionGroupSchema = closedObject({
-  name: SessionLabelString,
-  position: Type.Integer({ minimum: 0 }),
-});
-
-export const SessionGroupDefaultsSchema = closedObject({
-  name: SessionLabelString,
-  cwd: Type.Optional(NonEmptyString),
-  worktree: Type.Optional(Type.Boolean()),
-});
-
-const SidebarSectionIdString = Type.String({ minLength: 1, maxLength: 512 });
-
-export const SessionsGroupsListResultSchema = closedObject({
-  groups: Type.Array(SessionGroupSchema),
-  sectionOrder: Type.Optional(Type.Array(SidebarSectionIdString)),
-});
-
-export const SessionsGroupsDefaultsParamsSchema = closedObject({});
-
-export const SessionsGroupsDefaultsResultSchema = closedObject({
-  defaults: Type.Array(SessionGroupDefaultsSchema),
-});
-
-export const SessionsGroupsCreateParamsSchema = closedObject({
-  name: Type.String({ ...SessionLabelString, pattern: "\\S" }),
-});
-
-export const SessionsGroupsPutParamsSchema = closedObject({
-  names: Type.Array(SessionLabelString),
-  sectionOrder: Type.Optional(Type.Array(SidebarSectionIdString)),
-});
-
-export const SessionsGroupsRenameParamsSchema = closedObject({
-  name: SessionLabelString,
-  to: SessionLabelString,
-});
-
-export const SessionsGroupsUpdateParamsSchema = closedObject({
-  name: SessionLabelString,
-  cwd: Type.Union([NonEmptyString, Type.Null()]),
-  worktree: Type.Boolean(),
-});
-
-export const SessionsGroupsUpdateResultSchema = closedObject({
-  ok: Type.Literal(true),
-  defaults: Type.Array(SessionGroupDefaultsSchema),
-});
-
-export const SessionsGroupsDeleteParamsSchema = closedObject({ name: SessionLabelString });
-
-export const SessionsGroupsMutationResultSchema = closedObject({
-  ok: Type.Literal(true),
-  groups: Type.Array(SessionGroupSchema),
-  sectionOrder: Type.Optional(Type.Array(SidebarSectionIdString)),
-  updatedSessions: Type.Optional(Type.Integer({ minimum: 0 })),
-});
-
 export const SessionsCompactParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -613,19 +554,6 @@ export type SessionsPluginPatchResult = Static<typeof SessionsPluginPatchResultS
 export type SessionsResetParams = Static<typeof SessionsResetParamsSchema>;
 export type SessionsAssignOwnerParams = Static<typeof SessionsAssignOwnerParamsSchema>;
 export type SessionsAssignOwnerResult = Static<typeof SessionsAssignOwnerResultSchema>;
-export type SessionGroup = Static<typeof SessionGroupSchema>;
-export type SessionGroupDefaults = Static<typeof SessionGroupDefaultsSchema>;
-export type SessionsGroupsListParams = Static<typeof SessionsGroupsListParamsSchema>;
-export type SessionsGroupsListResult = Static<typeof SessionsGroupsListResultSchema>;
-export type SessionsGroupsDefaultsParams = Static<typeof SessionsGroupsDefaultsParamsSchema>;
-export type SessionsGroupsDefaultsResult = Static<typeof SessionsGroupsDefaultsResultSchema>;
-export type SessionsGroupsCreateParams = Static<typeof SessionsGroupsCreateParamsSchema>;
-export type SessionsGroupsPutParams = Static<typeof SessionsGroupsPutParamsSchema>;
-export type SessionsGroupsRenameParams = Static<typeof SessionsGroupsRenameParamsSchema>;
-export type SessionsGroupsUpdateParams = Static<typeof SessionsGroupsUpdateParamsSchema>;
-export type SessionsGroupsUpdateResult = Static<typeof SessionsGroupsUpdateResultSchema>;
-export type SessionsGroupsDeleteParams = Static<typeof SessionsGroupsDeleteParamsSchema>;
-export type SessionsGroupsMutationResult = Static<typeof SessionsGroupsMutationResultSchema>;
 export type SessionsCompactParams = Static<typeof SessionsCompactParamsSchema>;
 export type SessionsUsageParams = Static<typeof SessionsUsageParamsSchema>;
 export type SessionDiffFileStatus = Static<typeof SessionDiffFileStatusSchema>;

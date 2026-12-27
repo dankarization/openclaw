@@ -6,6 +6,7 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contra
 import { findOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { SessionEntryMaintenanceAgeChange } from "./session-accessor.sqlite-maintenance-age.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
+import { projectSessionSharingDelivery } from "./session-entry-provenance.js";
 import type { SessionMembershipFact } from "./session-membership-facts.types.js";
 import type { SessionTranscriptWatermark } from "./session-transcript-context-version.types.js";
 import type { SessionMaintenancePreservationPlan } from "./store-maintenance-preserve-snapshot.types.js";
@@ -61,6 +62,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     subagentRole: entry.subagentRole,
     subagentControlScope: entry.subagentControlScope,
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
+    personalReminderSurface: entry.personalReminderSurface,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
     inheritedToolPolicySource: entry.inheritedToolPolicySource,
     delegatedOperatorSource: entry.delegatedOperatorSource,
@@ -75,8 +77,18 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
       ? {}
       : { repositoryWorkspaceId: entry.repositoryWorkspaceId }),
     visibility: entry.visibility,
+    access: entry.access ? structuredClone(entry.access) : undefined,
     incognito: entry.incognito,
     participantToolGrants: entry.participantToolGrants,
+
+    createdVia: entry.createdVia,
+    delivery:
+      entry.createdVia !== "channel" &&
+      entry.delivery?.kind === "external" &&
+      entry.delivery.route.channel === "telegram" &&
+      entry.delivery.origin.chatType === "group"
+        ? undefined
+        : projectSessionSharingDelivery(entry.delivery),
     createdActor: entry.createdActor,
     owner: entry.owner,
     sandbox: entry.sandbox,
@@ -140,6 +152,7 @@ export function sessionSharingEntriesEqual(
       activeWriterRunId: _beforeWriter,
       sessionStartedAt: _beforeStartedAt,
       clientCapabilities: _beforeCapabilities,
+      delivery: beforeDelivery,
       ...beforeAccess
     } = before;
     const {
@@ -147,9 +160,17 @@ export function sessionSharingEntriesEqual(
       activeWriterRunId: _afterWriter,
       sessionStartedAt: _afterStartedAt,
       clientCapabilities: _afterCapabilities,
+      delivery: afterDelivery,
       ...afterAccess
     } = after;
-    return isDeepStrictEqual(beforeAccess, afterAccess);
+    // Canonical storage materializes an absent delivery as { kind: "none" }.
+    // Neither form can identify a channel; keep internal and external routes distinct.
+    const accessDelivery = (delivery: typeof beforeDelivery) =>
+      delivery?.kind === "none" ? undefined : delivery;
+    return isDeepStrictEqual(
+      { ...beforeAccess, delivery: accessDelivery(beforeDelivery) },
+      { ...afterAccess, delivery: accessDelivery(afterDelivery) },
+    );
   }
   return isDeepStrictEqual(before, after);
 }

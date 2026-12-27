@@ -22,6 +22,7 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
 import { CronPermissionRefusal } from "../operator-refusal.js";
+import { gatewayOperatorSnapshot } from "../operator-run-recovery-source.codec.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
@@ -67,7 +68,7 @@ export function matchesSharedCronOwner(
   job: CronStoredJob,
   authority: OpenClawIdTunnelPrincipal["authority"],
 ): boolean {
-  const source = job.operatorSource?.source.snapshot;
+  const source = gatewayOperatorSnapshot(job.operatorSource?.source);
   const saved = source?.openclawIdPrincipal;
   return Boolean(
     authority &&

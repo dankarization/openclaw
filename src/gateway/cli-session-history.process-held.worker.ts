@@ -4,6 +4,10 @@ import type {
   SessionHistorySubagentFacts,
 } from "../config/sessions/session-history-types.js";
 import type { WorkerTaskChannel } from "../infra/worker-task-server.js";
+import {
+  createLinkedChannelDisplayResolver,
+  type LinkedChannelDisplayFacts,
+} from "./chat-display-projection.linked-sender-preparation.js";
 import type { CliHistoryReaders } from "./cli-session-history.js";
 import { createPreparedSessionHistorySubagentProjection } from "./session-history-delta-visibility.js";
 import type {
@@ -30,13 +34,21 @@ export async function readProcessHeldCliHistoryInWorker(
   channel: WorkerTaskChannel,
 ): Promise<ChatHistoryDisplayResult> {
   const params = history.params;
+  const linkedDisplays: LinkedChannelDisplayFacts = new Map();
   const facts: SessionHistorySubagentFacts = { sessions: [], runMessages: [] };
   let subagents = createPreparedSessionHistorySubagentProjection(facts, () => {});
   const request = async <T>(value: ProcessHeldCliHistoryRequest): Promise<T> => {
     const response = await channel.request(value);
     try {
       // SAFETY: The paired host owns this typed response and validates the retained source before disclosure.
-      const reply = response.input as { result: T; facts: SessionHistorySubagentFacts };
+      const reply = response.input as {
+        result: T;
+        facts: SessionHistorySubagentFacts;
+        linkedDisplays: LinkedChannelDisplayFacts;
+      };
+      for (const [key, display] of reply.linkedDisplays) {
+        linkedDisplays.set(key, display);
+      }
       facts.sessions.push(...reply.facts.sessions);
       facts.runMessages.push(...reply.facts.runMessages);
       subagents = createPreparedSessionHistorySubagentProjection(facts, () => {});
@@ -76,6 +88,7 @@ export async function readProcessHeldCliHistoryInWorker(
     const page = await readChatHistoryPageKernel(params, {
       readers: cli?.readers ?? readers,
       deferProfileDisplay: true,
+      prepareLinkedChannelDisplay: async () => createLinkedChannelDisplayResolver(linkedDisplays),
       resolveCronJobName: () => undefined,
       readMessageSequence: cli?.sequence,
     });

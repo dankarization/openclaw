@@ -33,7 +33,7 @@ import {
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { resolveTelegramAccount } from "./accounts.js";
-import { normalizeTelegramApiRoot } from "./api-root.js";
+import { usesLocalTelegramMedia, normalizeTelegramApiRoot } from "./api-root.js";
 import { createTelegramHandlers } from "./bot-handlers.runtime.js";
 import type { TelegramPluginCommandContinuation } from "./bot-handlers.types.js";
 import { createTelegramMessageProcessor } from "./bot-message.js";
@@ -57,6 +57,7 @@ import {
 import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
 import { resolveTelegramTransport } from "./fetch.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
+import { registerTelegramGuestHandler } from "./guest.js";
 import {
   prepareTelegramPollAnswerContextAsync,
   settleTelegramPollAnswerContext,
@@ -105,6 +106,7 @@ export async function createTelegramBotCore(
     fetchImpl: asTelegramClientFetch(telegramTransport.fetch),
     shutdownSignal: opts.fetchAbortSignal,
     transport: telegramTransport,
+    localBotApi: usesLocalTelegramMedia(normalizedApiRoot, telegramCfg.trustedLocalFileRoots),
   });
 
   const client: ApiClientOptions = {
@@ -229,6 +231,12 @@ export async function createTelegramBotCore(
   });
 
   bot.use(createTelegramSequentializer());
+  const guestHandler = registerTelegramGuestHandler({
+    bot,
+    accountId: account.accountId,
+    runtime,
+    abortSignal: opts.accountAbortSignal,
+  });
 
   bot.use(async (ctx, next) => {
     await settleTelegramPollAnswerContext({ update: ctx.update, accountId: account.accountId });
@@ -391,6 +399,7 @@ export async function createTelegramBotCore(
         resolveByConversation: () => null,
       };
   bot.stop = (async (...args: Parameters<typeof originalStop>) => {
+    guestHandler.stop();
     if (disabledBindingAdapter) {
       bindingOwnerStopped = true;
       unregisterSessionBindingAdapter({

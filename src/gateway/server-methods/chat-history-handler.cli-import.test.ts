@@ -20,6 +20,8 @@ import { applyLoggingConfig } from "../../logging/logger.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
+import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
+import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
@@ -597,6 +599,38 @@ it("imports Claude history from CLAUDE_CONFIG_DIR", async () => {
       expect(ids(await (await historyReader(key))({ limit: 10 }))).toContain(nativeId);
     });
   });
+});
+
+it("projects a current linked author for process-held CLI history only while linked", async () => {
+  await withImportedHistory(
+    1,
+    "external",
+    async ({ append, scope, read, timestamp }) => {
+      const { id } = await ensureCanonicalUserProfileForEmail("cli@example.test");
+      const identity = { channelId: "telegram", accountId: "default", senderId: "native" };
+      await changeCanonicalUserChannelIdentity("link", id, identity);
+      await append("user", "linked", timestamp + 3, {
+        __openclaw: {
+          senderIdentity: {
+            type: "observation",
+            pluginId: identity.channelId,
+            accountId: identity.accountId,
+            id: identity.senderId,
+            senderKind: "human",
+          },
+          requesterOrigin: { sessionKey: scope.sessionKey, operatorProfileId: id },
+        },
+      });
+      const last = async () => (await read({ limit: 10 })).messages.at(-1);
+      expect(await last()).toMatchObject({
+        content: "linked",
+        __openclaw: { senderDisplayProfileId: id },
+      });
+      await changeCanonicalUserChannelIdentity("unlink", id, identity);
+      expect(await last()).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+    },
+    true,
+  );
 });
 
 it.each([false, true])("reads imported full messages (incognito=%s)", async (incognito) => {

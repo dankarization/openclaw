@@ -14,8 +14,10 @@ import {
 import type { InstalledPluginIndexRecord } from "./installed-plugin-index-types.js";
 import { resolvePluginRegistrationConfigKey } from "./loader-registration-config.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
-import { normalizePluginPolicyId } from "./plugin-policy-id.js";
+import { normalizePluginId, normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { defaultSlotIdForKey, providesWorkspaceMemoryFeatures } from "./slots.js";
+
+export { normalizePluginId } from "./plugin-policy-id.js";
 
 export type PluginActivationState = PluginActivationStateLike;
 
@@ -23,21 +25,11 @@ export type PluginActivationConfigSource = PluginActivationConfigSourceLike;
 
 export type NormalizedPluginsConfig = SharedNormalizedPluginsConfig;
 
-const BUILT_IN_PLUGIN_ALIAS_LOOKUP = new Map<string, string>([
-  ["google-gemini-cli", "google"],
-  ["minimax-portal", "minimax"],
-  ["minimax-portal-auth", "minimax"],
-]);
 const RETIRED_PLUGIN_IDS = new Set([
   "google-antigravity-auth",
   "google-gemini-cli-auth",
   "webhooks",
 ]);
-
-export function normalizePluginId(id: string): string {
-  const normalized = normalizePluginPolicyId(id);
-  return BUILT_IN_PLUGIN_ALIAS_LOOKUP.get(normalized) ?? normalized;
-}
 
 export function isRetiredPluginId(id: string): boolean {
   return RETIRED_PLUGIN_IDS.has(normalizePluginId(id));

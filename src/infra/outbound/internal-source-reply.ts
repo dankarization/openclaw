@@ -6,6 +6,7 @@ import { readToolStringParam } from "../../agents/tools/common.js";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
 import type { ChannelThreadingToolContext } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { parseSessionDeliveryRoute } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
@@ -17,6 +18,7 @@ type InternalSourceReplySinkInput = {
   toolContext?: ChannelThreadingToolContext;
   sessionKey?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  messageActionAuthorization?: MessageActionAuthorization;
 };
 
 export function hasExternalRouteParam(
@@ -52,6 +54,13 @@ function hasCurrentSourceReplyContext(input: InternalSourceReplySinkInput): bool
   }
   if (provider === INTERNAL_MESSAGE_CHANNEL) {
     if (input.sessionKey && input.toolContext?.currentChannelId === input.sessionKey) {
+      return true;
+    }
+    if (
+      normalizeMessageChannel(
+        input.messageActionAuthorization?.toolContext?.currentChannelProvider,
+      ) === INTERNAL_MESSAGE_CHANNEL
+    ) {
       return true;
     }
     const route = parseSessionDeliveryRoute(input.sessionKey);

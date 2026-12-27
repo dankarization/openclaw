@@ -417,6 +417,7 @@ export async function prepareOpenClawStateRead(
     command.type === "userProfiles.identity" ||
     command.type === "userProfiles.githubIdentity.cached" ||
     command.type === "userProfiles.githubAttribution.resolve" ||
+    command.type === "userProfiles.channelIdentity.displays" ||
     command.type === "userProfiles.channelIdentity.list" ||
     command.type === "userProfiles.channelIdentity.resolve" ||
     command.type === "userProfiles.reconcile" ||

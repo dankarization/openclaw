@@ -233,7 +233,10 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     onUserMessagePersisted: params.notifyUserMessagePersisted,
     prepareAssistantTranscriptMessage: turn.opts?.prepareAssistantTranscriptMessage,
     toolsAllow: readToolGrant(turn.opts),
-    disableTools: turn.opts?.disableTools,
+    disableTools: turn.opts?.isolatedContext || turn.opts?.disableTools,
+    ...(turn.opts?.isolatedContext
+      ? { modelRun: true, promptMode: "none" as const, disableCompactionRecovery: true as const }
+      : {}),
     ...(progressCardVisibleInChat !== undefined ? { progressCardVisibleInChat } : {}),
     ...(effectiveTerminalReplyExpectation !== undefined
       ? { terminalReplyExpectation: effectiveTerminalReplyExpectation }

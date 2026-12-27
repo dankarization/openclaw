@@ -235,6 +235,14 @@ With a default role, operator device and bootstrap tokens need a verified identi
 WebSocket and HTTP. Node and shared-secret access do not change. A promotion does not
 restore scopes that you removed by rotating a personal token with narrower scopes.
 
+For a new operator device, a valid bootstrap request stages the requested profile
+against the signed device key until the original setup credential expires. With
+named roles enabled, the handshake returns `AUTH_VERIFIED_USER_REQUIRED` before
+pairing or issuing a device token. Sign in through the trusted proxy or Tailscale
+and reconnect with the same device key, omitting the bootstrap credential. The
+Gateway applies the current pairing policy and the verified user's role to that
+connection. The staged profile supplies no permissions.
+
 ### Access policy plugins
 
 Set `accessPolicyPlugin` to the ID of a plugin that must confirm each person's current

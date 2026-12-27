@@ -571,20 +571,26 @@ export async function prepareSessionEventTargetForHost(
       if (!context) {
         throw new GatewayOperatorAccessUnavailableError();
       }
-      const restore = scope.operatorSource
+      const operatorSource = scope.operatorSource;
+      const restore = operatorSource
         ? restoreScheduledAutomationOperator
         : restoreGatewayQueuedOperatorRecovery;
+      let source = scope.queuedRequester?.source;
+      if (operatorSource?.kind === "channel") {
+        source = { kind: "channel", snapshot: operatorSource.snapshot };
+      } else if (operatorSource) {
+        const { snapshot } = operatorSource;
+        source = {
+          kind: "gateway",
+          snapshot:
+            options.recoveryGrant && !snapshot.grant
+              ? { ...snapshot, grant: options.recoveryGrant }
+              : snapshot,
+        };
+      }
       restored = await restore({
         agentId: target.agentId,
-        source: scope.operatorSource
-          ? {
-              kind: "gateway",
-              snapshot:
-                options.recoveryGrant && !scope.operatorSource.snapshot.grant
-                  ? { ...scope.operatorSource.snapshot, grant: options.recoveryGrant }
-                  : scope.operatorSource.snapshot,
-            }
-          : scope.queuedRequester?.source,
+        source,
         liveAuthority: scope.queuedRequester?.liveAuthority,
         requiredQueuedStartScope: target.requiredQueuedStartScope,
         context,

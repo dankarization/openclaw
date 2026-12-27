@@ -14,6 +14,7 @@ import {
   dropPreSessionStartAnnouncePairs,
   projectedHistoryTurnBoundary,
 } from "./chat-display-projection.history.js";
+import type { LinkedChannelSenderDisplayPreparation } from "./chat-display-projection.linked-sender-preparation.js";
 import { attachChatHistoryReplyMessages } from "./chat-history-reply-messages.js";
 import { isChatHistoryResponsePageByteLimited } from "./chat-history-response-page.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
@@ -35,6 +36,7 @@ export type ChatHistoryPageKernelOptions = {
   readers: SessionTranscriptPageReader;
   readOnly?: boolean;
   deferProfileDisplay?: boolean;
+  prepareLinkedChannelDisplay?: LinkedChannelSenderDisplayPreparation;
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
   resolveCronJobName?: ChatDisplayProjectionOptions["resolveCronJobName"];
   readMessageSequence?: (message: unknown) => number | undefined;
@@ -151,11 +153,12 @@ export async function readChatHistoryPageKernel(
       ),
       overreadContextMessage,
     );
-    const project = (
+    const project = async (
       messages: unknown[],
       keepActivityFor?: ChatDisplayProjectionOptions["keepActivityFor"],
     ) =>
       projectChatDisplayMessagesWithState(messages, {
+        resolveLinkedChannelSenderDisplay: await options.prepareLinkedChannelDisplay?.(messages),
         includePluginSteering: params.includePluginSteering,
         subagentCoordination: options.readers.subagentCoordination,
         includeCommentaryFallbacks: true,
@@ -169,7 +172,7 @@ export async function readChatHistoryPageKernel(
         turnBoundaryPending: projectedHistoryTurnBoundary(overreadContextMessage),
         keepActivityFor,
       });
-    const projection = project(localMessages);
+    const projection = await project(localMessages);
     let projected = projection.messages;
     const newestPageSeq = readSequence(localMessages.at(-1));
     if (newestPageSeq !== undefined) {
@@ -194,10 +197,11 @@ export async function readChatHistoryPageKernel(
         sessionStartedAt: entry?.sessionStartedAt,
       });
       if (recoveryContext.newer.length > 0 || recoveryContext.keepActivityFor) {
-        projected = project(
+        const recovered = await project(
           [...localMessages, ...recoveryContext.newer],
           recoveryContext.keepActivityFor,
-        ).messages.filter((message) => (readSequence(message) ?? Infinity) <= newestPageSeq);
+        );
+        projected = recovered.messages.filter((message) => (readSequence(message) ?? Infinity) <= newestPageSeq);
       }
     }
     const cursorMessages = dropChatHistoryOverreadContextMessage(

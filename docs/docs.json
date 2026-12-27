@@ -2308,6 +2308,7 @@
                       "channels/telegram/messaging",
                       "channels/telegram/rich-messages-and-media",
                       "channels/telegram/transports",
+                      "channels/telegram/guest-mode",
                       "channels/telegram/mini-app"
                     ]
                   },

@@ -8,6 +8,7 @@ import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-
 import { normalizeChatChannelId } from "../channels/ids.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
+import { hasConflictingPluginPromptPolicy } from "./config-policy-quarantine.js";
 import { DEFAULT_PLUGINS_ENABLED } from "./default-enablement.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
@@ -171,20 +172,27 @@ function normalizePluginEntries(
     return {};
   }
   const normalized: NormalizedPluginsConfig["entries"] = {};
+  const quarantined = new Set<string>();
   for (const [key, value] of Object.entries(entries)) {
     const normalizedKey = normalizePluginId(key);
     if (!normalizedKey) {
       continue;
     }
     if (!isRecord(value)) {
-      normalized[normalizedKey] = {};
+      normalized[normalizedKey] = quarantined.has(normalizedKey) ? { enabled: false } : {};
       continue;
     }
     const entry = value;
+    if (hasConflictingPluginPromptPolicy(entry.hooks)) {
+      quarantined.add(normalizedKey);
+    }
     normalized[normalizedKey] = {
       ...normalized[normalizedKey],
-      enabled:
-        typeof entry.enabled === "boolean" ? entry.enabled : normalized[normalizedKey]?.enabled,
+      enabled: quarantined.has(normalizedKey)
+        ? false
+        : typeof entry.enabled === "boolean"
+          ? entry.enabled
+          : normalized[normalizedKey]?.enabled,
       allowMetrics:
         typeof entry.allowMetrics === "boolean"
           ? entry.allowMetrics

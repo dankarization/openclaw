@@ -10,6 +10,9 @@ import type {
 } from "../../config/config.js";
 import { ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV } from "../../config/future-version-guard.js";
 import {
+  createConfigReadError,
+  createInvalidConfigError,
+  isConfigReadFailure,
   isDoctorRecoverableInvalidConfigError,
   isInvalidConfigError,
 } from "../../config/io.invalid-config.js";
@@ -754,6 +757,28 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       beginBoot,
       completeBoot,
       onRestartStartupFailure: recoverStartupFailure,
+      beforeRestart: async () => {
+        const { readConfigFileSnapshot } = await import("../../config/io.js");
+        const restartSnapshot = await readConfigFileSnapshot({ observe: false, isolateEnv: true });
+        if (!restartSnapshot.valid) {
+          const { renderConfigValidationIssueLines } =
+            await import("../../config/issue-location.js");
+          throw isConfigReadFailure(restartSnapshot)
+            ? createConfigReadError(restartSnapshot)
+            : createInvalidConfigError(
+                restartSnapshot.path,
+                `${renderConfigValidationIssueLines(restartSnapshot).join("\n")}\nRun openclaw doctor --fix, then retry the restart.`,
+              );
+        }
+        const restartGuardErrors = getGatewayStartGuardErrors({
+          allowUnconfigured: opts.allowUnconfigured,
+          configExists: restartSnapshot.exists,
+          mode: restartSnapshot.config.gateway?.mode,
+        });
+        if (restartGuardErrors.length > 0) {
+          throw new Error(restartGuardErrors.join("\n"));
+        }
+      },
       onProcessResourcesSettled: hooks.onProcessResourcesSettled,
       start: async (startOptions = {}) => {
         const { requestHotReloadRecovery, ...startupOptions } = startOptions;

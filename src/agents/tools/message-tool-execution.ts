@@ -144,13 +144,8 @@ function* createMessageToolSteps(
     (options?.agentThreadId != null
       ? stringifyRouteThreadId(options.agentThreadId)
       : inferredCurrentChannel.currentThreadTs);
-  const replyToMode = options?.replyToMode ?? (currentThreadTs ? "all" : undefined);
   const agentAccountId =
     resolveAgentAccountId(options?.agentAccountId) ?? inferredCurrentChannel.accountId;
-  const sourceReplySinkDeliveryMode = resolveSourceReplySinkDeliveryMode(
-    inferredCurrentChannel.currentChannelProvider,
-    options?.sourceReplyDeliveryMode,
-  );
   const sourceReplyTranscriptOnly =
     options?.inputProvenance?.kind === "inter_session" &&
     sessionDeliveryChannel(sessionEntry) !== undefined;
@@ -159,10 +154,6 @@ function* createMessageToolSteps(
     (options?.agentSessionKey
       ? resolveSessionAgentId({ sessionKey: options.agentSessionKey, config: options.config })
       : undefined);
-  const pollEchoSessionKey =
-    rawPollEchoSessionKey && resolvedAgentId && sourceReplySinkDeliveryMode === "message_tool_only"
-      ? `${resolvedAgentId}\0${rawPollEchoSessionKey}`
-      : undefined;
   const turnAuthority = createMessageToolTurnAuthority({
     token: options?.messageActionTurnCapability,
     agentId: resolvedAgentId,
@@ -196,15 +187,14 @@ function* createMessageToolSteps(
         preparedMessageToolCatalog,
       }
     : undefined;
-  const decisionChannel = resolveTrustedDecisionChannel(
-    inferredCurrentChannel.currentChannelProvider,
-    preparedMessageToolCatalog,
-  );
   const explicitTargetGuard = options?.requireExplicitTarget
     ? createMessageToolExplicitTargetGuard({
         currentChannelProvider: inferredCurrentChannel.currentChannelProvider,
         preparedMessageToolCatalog,
-        decisionChannel,
+        decisionChannel: resolveTrustedDecisionChannel(
+          inferredCurrentChannel.currentChannelProvider,
+          preparedMessageToolCatalog,
+        ),
       })
     : undefined;
   const discovered = messageToolDiscoveryParams ? yield messageToolDiscoveryParams : undefined;
@@ -283,20 +273,54 @@ function* createMessageToolSteps(
       const messageActionAuthorization: turnCapability.MessageActionAuthorization =
         trustedTurnContext ?? {};
       const requestedAccountId = readToolStringParam(params, "accountId");
-      const effectiveCurrentChannel = await resolveEffectiveCurrentChannelContextForRequest(
-        options,
-        {
+      // An admitted source owns this invocation; the session route is only an ambient fallback.
+      const currentSource = trustedTurnContext?.toolContext?.currentChannelProvider
+        ? trustedTurnContext.toolContext
+        : undefined;
+      const effectiveCurrentChannel =
+        currentSource ??
+        (await resolveEffectiveCurrentChannelContextForRequest(options, {
           config: rawConfig,
           action,
           params,
           accountId: requestedAccountId ?? agentAccountId,
           preparedMessageToolCatalog,
-        },
+        }));
+      const currentAccountId = currentSource
+        ? trustedTurnContext?.requesterAccountId
+        : agentAccountId;
+      const sameSourceThread =
+        currentSource &&
+        (currentSource.currentChannelId || currentSource.currentMessagingTarget) &&
+        currentSource.currentChannelProvider === options?.currentChannelProvider &&
+        currentSource.currentChannelId === options?.currentChannelId &&
+        currentSource.currentMessagingTarget === options?.currentMessagingTarget &&
+        currentSource.currentThreadTs === currentThreadTs &&
+        currentAccountId === agentAccountId;
+      const toolContext = buildMessageToolThreadingContext(
+        effectiveCurrentChannel,
+        currentSource ?? { currentThreadTs, replyToMode: options?.replyToMode },
+        sameSourceThread && !currentSource.hasRepliedRef && options?.hasRepliedRef
+          ? { ...currentSource, hasRepliedRef: options.hasRepliedRef }
+          : (currentSource ?? options),
       );
+      const sourceReplySinkDeliveryMode = resolveSourceReplySinkDeliveryMode(
+        effectiveCurrentChannel.currentChannelProvider,
+        options?.sourceReplyDeliveryMode,
+      );
+      const pollEchoSessionKey =
+        rawPollEchoSessionKey &&
+        resolvedAgentId &&
+        sourceReplySinkDeliveryMode === "message_tool_only"
+          ? `${resolvedAgentId}\0${rawPollEchoSessionKey}`
+          : undefined;
       const decisions = createMessageToolDecisionRecorder({
         actionId: toolCallId,
         action,
-        channel: decisionChannel,
+        channel: resolveTrustedDecisionChannel(
+          effectiveCurrentChannel.currentChannelProvider,
+          preparedMessageToolCatalog,
+        ),
       });
       const executionIdentityToken =
         !options?.runId || decisions.executionIdentityToken?.runId === options.runId
@@ -328,9 +352,9 @@ function* createMessageToolSteps(
             currentChannelProvider: effectiveCurrentChannel.currentChannelProvider,
             currentChannelId: effectiveCurrentChannel.currentChannelId,
             currentMessagingTarget: effectiveCurrentChannel.currentMessagingTarget,
-            currentThreadTs,
-            currentMessageId: options.currentMessageId,
-            currentAccountId: agentAccountId,
+            currentThreadTs: toolContext?.currentThreadTs,
+            currentMessageId: toolContext?.currentMessageId,
+            currentAccountId,
             trustedTurnContext,
           }),
         );
@@ -375,7 +399,7 @@ function* createMessageToolSteps(
         (currentPromptReaction ||
         parseAgentSessionKey(options?.agentSessionKey)?.rest.startsWith("dashboard:")
           ? "webchat"
-          : normalizeMessageChannel(options?.currentChannelProvider)) ??
+          : normalizeMessageChannel(effectiveCurrentChannel.currentChannelProvider)) ??
         "webchat";
       const reactsToCurrentPrompt = action === "react" && reactionChannel === "webchat";
       if (reactsToCurrentPrompt && !currentPromptReaction) {
@@ -460,7 +484,7 @@ function* createMessageToolSteps(
         targets: params.targets,
         fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
         accountId: requestedAccountId,
-        fallbackAccountId: scheduledAccountId ?? agentAccountId,
+        fallbackAccountId: scheduledAccountId ?? currentAccountId,
       });
       const unscopedExplicitBroadcast =
         action === "broadcast" &&
@@ -513,7 +537,7 @@ function* createMessageToolSteps(
       ).resolvedConfig;
       assertActionCurrent();
 
-      const accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
+      const accountId = explicitAccountId ?? scheduledAccountId ?? currentAccountId;
       const sendRun = runRequested
         ? await decisions.runBoundaryAsync(async () =>
             prepareMessageSendRun({
@@ -532,8 +556,8 @@ function* createMessageToolSteps(
         args: params,
         channel: scope.channel ?? effectiveCurrentChannel.currentChannelProvider,
         accountId,
-        currentChannelId: effectiveCurrentChannel.currentChannelId,
-        currentMessagingTarget: effectiveCurrentChannel.currentMessagingTarget,
+        currentAccountId,
+        toolContext,
         preparedMessageToolCatalog,
       });
       if (suppressPollVoteEcho(pollEchoSessionKey, pollVoteEchoRoute, action, params)) {
@@ -545,16 +569,11 @@ function* createMessageToolSteps(
         });
       }
 
-      const toolContext = buildMessageToolThreadingContext(
-        effectiveCurrentChannel,
-        { currentThreadTs, replyToMode },
-        options,
-      );
       const groupThread = prepareMessageToolGroupThread(params, {
         action,
         channel: scope.channel,
         accountId,
-        currentAccountId: agentAccountId,
+        currentAccountId,
         toolContext,
         catalog: preparedMessageToolCatalog,
       });
@@ -695,7 +714,7 @@ function* createMessageToolSteps(
             channel: result.channel,
             actionParams: "to" in result ? { ...actionParams, target: result.to } : actionParams,
             accountId,
-            currentAccountId: agentAccountId,
+            currentAccountId,
             sessionKey: options?.agentSessionKey,
             toolContext,
             deliveredPayload: result.payload,

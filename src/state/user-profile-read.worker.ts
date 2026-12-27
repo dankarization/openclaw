@@ -3,6 +3,7 @@ import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { RegisteredStateReadCommand } from "./openclaw-state-read-operation-registry.js";
 import type { OpenClawStateReadCommand } from "./openclaw-state-read.types.js";
+import { readLinkedChannelDisplaysInDatabase } from "./user-channel-display.read.js";
 import {
   listUserChannelIdentitiesInDatabase,
   resolveUserChannelIdentityInDatabase,
@@ -47,6 +48,11 @@ export function readUserProfileCommand(
     case "userProfiles.githubIdentity.cached":
     case "userProfiles.githubAttribution.resolve":
       return readUserProfileGitHubCommand(db, command);
+    case "userProfiles.channelIdentity.displays":
+      return {
+        type: command.type,
+        displays: readLinkedChannelDisplaysInDatabase(db, command.candidates),
+      };
     case "userProfiles.channelIdentity.list":
       return {
         type: command.type,

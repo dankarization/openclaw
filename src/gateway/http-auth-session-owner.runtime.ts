@@ -1,4 +1,5 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { getRuntimeConfig } from "../config/io.js";
 import type {
   authorizeControlUiReadRequestOrReply,
   AuthorizedControlUiSessionOwnerReadRequest,
@@ -38,9 +39,20 @@ export async function authorizeSessionOwnerRead(
     });
     return null;
   }
-  const canReadSession = createProfileSessionEntryFilter(
-    { profileId: profile.profileId, sessionCap: requestAuth.operatorRolePolicy?.sessions.others },
-    prepareSessionCreatorProfile(profile.profileId, profile.aliases),
-  );
+  const creatorMatches = prepareSessionCreatorProfile(profile.profileId, profile.aliases);
+  const canReadSession: AuthorizedControlUiSessionOwnerReadRequest["canReadSession"] = (
+    sessionKey,
+    entry,
+    membership,
+  ) =>
+    createProfileSessionEntryFilter(
+      {
+        profileId: profile.profileId,
+        sessionCap: requestAuth.operatorRolePolicy?.sessions.others,
+        cfg: (params.getRuntimeConfig ?? getRuntimeConfig)(),
+        membership,
+      },
+      creatorMatches,
+    )(sessionKey, entry);
   return { ...requestAuth, canReadSession };
 }

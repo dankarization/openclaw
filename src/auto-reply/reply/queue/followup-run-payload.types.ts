@@ -124,6 +124,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   run: QueuedAgentRunParams & {
     scheduledAutomation?: ScheduledSessionAutomation;
     bootstrapContextMode?: GetReplyOptions["bootstrapContextMode"];
+    isolatedContext?: GetReplyOptions["isolatedContext"];
     internalEventExecution?: SessionEventExecution;
     sessionEventOrigin?: { deliver?: false };
     agentId: string;

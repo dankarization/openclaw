@@ -17,6 +17,7 @@ import {
   type PreparedSessionMetaPatch,
 } from "./metadata-projection.js";
 import { resolveSessionObserverDigestForLifecycle } from "./observer-digest.js";
+import type { ExpectedInboundSessionTitle } from "./runtime-types.js";
 import { preserveSqliteSameKeySessionRolloverLineage } from "./session-entry-lineage.js";
 import { projectCompactionAccountingPatch } from "./session-entry-projection.js";
 import type { buildSessionCreationStamp } from "./session-entry-provenance.js";
@@ -122,12 +123,17 @@ type SessionEntryPatchStep = (
     }
   | {
       kind: "inbound-metadata";
+      expectedTitle?: ExpectedInboundSessionTitle;
+      defaultVisibility?: SessionEntry["visibility"];
+      defaultAccess?: SessionEntry["access"];
       metadata: PreparedSessionMetaPatch;
       sessionKey: string;
       creation: ReturnType<typeof buildSessionCreationStamp>;
     }
   | {
       kind: "last-route";
+      defaultVisibility?: SessionEntry["visibility"];
+      defaultAccess?: SessionEntry["access"];
       route: Omit<Parameters<typeof projectLastRoutePatch>[0], "existing">;
       creation: ReturnType<typeof buildSessionCreationStamp>;
     }
@@ -424,16 +430,42 @@ export function reduceSessionEntryPatch(
       return projection.patch;
     }
     case "inbound-metadata": {
+      const expectedTitle = operation.expectedTitle;
+      if (
+        expectedTitle &&
+        (!existingEntry ||
+          existingEntry.sessionId !== expectedTitle.sessionId ||
+          (existingEntry.lifecycleRevision ?? null) !== expectedTitle.lifecycleRevision ||
+          (existingEntry.label ?? null) !== expectedTitle.label ||
+          (existingEntry.displayName ?? null) !== expectedTitle.displayName ||
+          (existingEntry.topicName ?? null) !== expectedTitle.topicName)
+      ) {
+        return null;
+      }
       const patch = projectSessionMetaPatch({
         prepared: operation.metadata,
         existing: existingEntry,
         sessionKey: operation.sessionKey,
       });
-      return existingEntry ? patch : { ...operation.creation, ...patch };
+      return existingEntry
+        ? patch
+        : {
+            ...operation.creation,
+            visibility: operation.defaultVisibility,
+            access: operation.defaultAccess,
+            ...patch,
+          };
     }
     case "last-route": {
       const patch = projectLastRoutePatch({ ...operation.route, existing: existingEntry });
-      return existingEntry ? patch : { ...operation.creation, ...patch };
+      return existingEntry
+        ? patch
+        : {
+            ...operation.creation,
+            visibility: operation.defaultVisibility,
+            access: operation.defaultAccess,
+            ...patch,
+          };
     }
     case "ensure-identity":
       return existingEntry?.sessionId

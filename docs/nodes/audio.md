@@ -83,6 +83,26 @@ openclaw doctor --lint --only core/doctor/local-audio-acceleration --severity-mi
 
 The inventory shows the local fallback winner and its capable, requested, and observed backends. After transcription runs, `/status` reports the backend in the media line. Explicit CLI entries in `tools.media.models` bypass auto-selection; use backend flags such as sherpa `--provider=cuda` or whisper.cpp `--no-gpu`/`--device`.
 
+### Telegram group reuse for auto-detected local audio
+
+Within one active configuration, Telegram accounts can share the computation for
+the same group voice message when auto-detection selects the same local STT
+command. Each account still reads the attachment under its own media policy and
+performs its own authorization and mention checks. Several explicitly addressed
+bots can therefore respond to the same transcript.
+
+Reuse is process-local and matches the chat, topic, message, audio bytes, command
+arguments, environment, and transcription limits. It retains at most 64 pending
+or completed computations per configuration. Successful results are not reused
+after 15 seconds; expired entries are removed lazily at the next lookup, not by
+a timed memory purge. Failures, empty results, and results larger than 64 KiB are
+not retained. Publishing a new configuration starts a separate cache generation.
+
+Provider-backed transcription, explicitly configured/custom CLI commands, and
+operations with caller-owned cancellation or execution authority remain
+independent. This does not share credentials, admission decisions, or transcript
+echoes between accounts, and it does not coordinate different Gateway processes.
+
 ## OpenAI transcription alongside ChatGPT/Codex OAuth
 
 OpenAI transcription uses `/v1/audio/transcriptions` with the selected API-key
@@ -269,6 +289,7 @@ provider-wide rather than scoped to the audio model entry.
       audio: {
         enabled: true,
         echoTranscript: true,
+        echoSilent: true, // optional: deliver the echo without notification sound
         echoFormat: '📝 "{transcript}"',
       },
     },
@@ -291,6 +312,9 @@ provider-wide rather than scoped to the audio model entry.
 - OpenAI auto-detect default is `gpt-transcribe`; set `model: "gpt-4o-mini-transcribe"` for a cheaper/faster option.
 - Transcript is available to templates as `{{Transcript}}`.
 - `tools.media.audio.echoTranscript` is off by default; `echoFormat` accepts a `{transcript}` placeholder.
+- Telegram groups and DMs can override echo delivery with `channels.telegram.groups.<chatId>.echoTranscript` or `channels.telegram.direct.<chatId>.echoTranscript`; topic `echoTranscript` overrides its parent chat. `false` suppresses only the echo: transcription remains available to the agent. Global `tools.media.audio.echoTranscript: false` disables echo everywhere.
+- A group or DM that omits `echoTranscript` inherits the setting from `groups."*"` or `direct."*"` for that account. For example, setting `requireMention` for one group keeps a wildcard `echoTranscript: false` in effect. To allow echoes there, set `echoTranscript: true` on the group or topic while global echo is on. This fallback applies only to the echo setting.
+- `tools.media.audio.echoSilent` (default `false`) delivers the echo without a notification sound on supported channels, including Telegram. Agent replies keep their normal notification behavior.
 - Telegram suppresses duplicate echoes for the same source message for 24 hours.
 - For deliverable channels (Telegram, Discord, WhatsApp, …) the echo is sent as an outbound message before agent processing. In WebChat/Control UI and the mobile apps, the formatted transcript is saved as part of the user's own turn, so it stays visible in `chat.history` after reload. An empty `echoFormat` or one without `{transcript}` adds no transcript text.
 - CLI stdout is capped at 5MB; keep CLI output concise.

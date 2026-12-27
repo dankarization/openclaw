@@ -162,8 +162,10 @@ A child with `subagentRunState: "paused"` still has unfinished work, even when i
 A report from another conversation is context for the current request, not a new instruction.
 
 For unfinished work, read `sessions_history` and consider continuing the session
-with `sessions_send` before spawning a replacement. Use `mode: "followup"` for a
-separate turn or `mode: "steer"` to guide active work.
+with `sessions_send` before spawning a replacement. Use `mode: "steer"` to guide
+active work. A `mode: "followup"` send starts a separate turn by default. With
+[`steer-first`](/gateway/config-agents/messages-and-talk#agent-coordination-delivery),
+an eligible peer followup can join an active turn.
 
 Filters:
 
@@ -413,10 +415,14 @@ produces a notice asking for a new request. In history, an input that stays
 
 - **Fire-and-forget (default):** omit `timeoutSeconds` or set it to `0` to return after admission without waiting.
 - **Wait for reply:** set `timeoutSeconds` above 0 and get the response inline.
-- **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so messages that arrive during one turn are read in that turn. Except for [trusted owner requests](#let-one-agent-start-sessions-as-you), the message is labelled with its sender. It carries no authority; the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"`. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A waiting send (`timeoutSeconds` above 0) and `mode: "followup"` start separate turns. `mode: "steer"` joins the active run when it accepts, otherwise starts a new turn. An idle recipient starts a new turn. Default self-sends start a new turn; `mode: "steer"` can steer the active self-session. A send from a session with a narrower permission mode than the recipient's starts its own turn (`targetDisposition: "queued"`) instead of joining, except sends to the sender's own child and a supervised child's report to its completion owner; see [Requests from a narrower session](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session).
+- **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so messages that arrive during one turn are read in that turn. Except for [trusted owner requests](#let-one-agent-start-sessions-as-you), the message is labelled with its sender. It carries no authority; the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"`. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A waiting send (`timeoutSeconds` above 0) starts a separate turn by default; [agent coordination steering](/gateway/config-agents/messages-and-talk#agent-coordination-delivery) can instead join a compatible active turn. With `"steer-first"`, eligible explicit followups also try the active peer turn. With `"queue"` or `"steer"`, `mode: "followup"` still starts a separate turn. `mode: "steer"` joins the active run when it accepts, otherwise starts a new turn. An idle recipient starts a new turn. Default self-sends start a new turn; `mode: "steer"` can steer the active self-session. A send from a session with a narrower permission mode than the recipient's starts its own turn (`targetDisposition: "queued"`) instead of joining, except sends to the sender's own child and a supervised child's report to its completion owner; see [Requests from a narrower session](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session).
 - **Continue a paused child task:** send without `mode`. When the caller controls a native child paused by `sessions_yield`, the task resumes with its identity and original completion recipient. `mode: "resume"` requires this behavior. `mode: "followup"` starts a separate turn and leaves a task paused for its children intact; for a task paused with `waitFor: "message"`, the followup answers it and the task settles as done without an announcement.
 
 If admission rejects a new turn for your native child, the send returns an error.
+
+A denied followup result admission reports `followupAccess` with the endpoint
+(`parent` or `child`) and the policy code, without exposing session identities or
+private policy details.
 
 Task resume returns `status: "accepted"`, `mode: "resume"`, the successor `runId`,
 the original `taskRunId`, and `completion: "task"`. The existing task delivers the
@@ -448,8 +454,9 @@ A `note` can indicate that input was sent but not yet confirmed as read. Do not 
 
 A steered message belongs to the receiving run once accepted. It is withdrawn if
 that run is cancelled, fails, or the Gateway restarts before its next step.
-Acknowledgment does not mean the model has read it. `mode: "followup"` always
-waits behind active work and starts its own turn.
+Acknowledgment does not mean the model has read it. With `"queue"` or `"steer"`,
+`mode: "followup"` waits behind active work and starts its own turn. With
+`"steer-first"`, check `targetDisposition`. A steered send has no separate reply.
 
 If a retry with the same request ID finds the original admission still pending,
 the tool returns an error with `sentBeforeError: true` and the existing run ID.

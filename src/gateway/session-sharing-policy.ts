@@ -13,7 +13,11 @@ import {
 } from "../agents/admitted-run-context.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
+import { canReadSessionAccess, resolveSessionAccess } from "../config/sessions/session-access.js";
+import {
+  projectSessionSharingDelivery,
+  sessionCreatorProfileId,
+} from "../config/sessions/session-entry-provenance.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
 import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import { isSessionParticipationSourceTarget } from "../config/sessions/session-participation-source.js";
@@ -21,6 +25,7 @@ import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
+import { isInProcessDelegatedSessionRun } from "./in-process-session-run.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
   authorizeGatewaySessionCreation,
@@ -103,6 +108,10 @@ export function hasSessionReadAccessChanged(
     sessionCreatorProfileId(previous.createdActor) !==
       sessionCreatorProfileId(current.createdActor) ||
     resolveSessionVisibility(previous) !== resolveSessionVisibility(current) ||
+    JSON.stringify(previous.access) !== JSON.stringify(current.access) ||
+    previous.createdVia !== current.createdVia ||
+    JSON.stringify(projectSessionSharingDelivery(previous?.delivery)) !==
+      JSON.stringify(projectSessionSharingDelivery(current.delivery)) ||
     (previous.incognito === true) !== (current.incognito === true)
   );
 }
@@ -354,7 +363,16 @@ export function prepareSessionSharingRole(
         !isSessionSharingOwnerEquivalent(params.client, operatorActor))
         ? "viewer"
         : "owner";
-    return () => role;
+    if (
+      operatorActor?.kind === "system" ||
+      params.client?.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID
+    ) {
+      return () => role;
+    }
+    return (target) =>
+      canReadSessionAccess(params.cfg, target.canonicalKey, target.entry, () => false)
+        ? role
+        : "viewer";
   }
   const creatorMatches = isCreator ?? prepareSessionCreatorProfile(identity.id);
   const sessionCap = preparedCap
@@ -363,6 +381,9 @@ export function prepareSessionSharingRole(
   return (target, isMember) => {
     if (creatorMatches(target.entry.createdActor)) {
       return "owner";
+    }
+    if (!canReadSessionAccess(params.cfg, target.canonicalKey, target.entry, creatorMatches)) {
+      return "viewer";
     }
     if (
       sessionCap === "write" &&
@@ -446,6 +467,7 @@ export function authorizeIncognitoSessionTarget(params: {
 }
 
 export async function authorizeResolvedSessionMutationAsync(params: {
+  agentRequest?: unknown;
   cfg: OpenClawConfig;
   client: GatewayClient | null;
   sessionKey: string;
@@ -482,7 +504,20 @@ export async function authorizeResolvedSessionMutationAsync(params: {
           members.flatMap((member) => (member.access ? [[member.identityId, member.access]] : [])),
         ),
       },
-      { policy: sharing.policy, aliases: profiles.readCurrent().profile?.aliases ?? new Set() },
+      {
+        policy: sharing.policy,
+        aliases: profiles.readCurrent().profile?.aliases ?? new Set(),
+        // Recheck the host binding against the canonical live row. A serialized request
+        // cannot carry the WeakMap identity of a delegated agent turn.
+        delegatedRun:
+          target !== null &&
+          isInProcessDelegatedSessionRun(
+            "agent",
+            params.agentRequest,
+            params.client?.internal?.operatorRunAuthority,
+            target,
+          ),
+      },
     );
   });
 }
@@ -494,6 +529,9 @@ export function authorizePreparedSessionMutation(
     policy: GatewayOperatorRoleDefinition | undefined;
     aliases: ReadonlySet<string>;
     authorizesAgentRun?: boolean;
+    /** Exact sealed route from an admitted turn, never a wire-supplied flag. */
+    retainedReply?: "admitted-source" | "owned-child";
+    delegatedRun?: boolean;
   },
 ): ErrorShape | null {
   const authorizesAgentRun = prepared.authorizesAgentRun !== false;
@@ -538,6 +576,14 @@ export function authorizePreparedSessionMutation(
     (id) => facts.membership.has(id),
     (id) => facts.memberAccess?.[id],
   );
+  if (
+    (prepared.retainedReply !== undefined || prepared.delegatedRun === true) &&
+    !member.present &&
+    (!("access" in target.entry) || target.entry.access === undefined) &&
+    resolveSessionVisibility(target.entry) === "shared"
+  ) {
+    return null;
+  }
   const role = resolveSessionSharingRole(
     { ...sharing, isMember: member.present },
     cap,
@@ -640,6 +686,27 @@ export function authorizeSessionSharingTarget(
     ? prepared.value
     : params.cfg && operatorSessionCap(params.client, params.cfg);
   const role = prepared?.role ?? resolveSessionSharingRole(params, { value: sessionCap });
+  const audienceAccess = resolveSessionAccess(
+    params.cfg,
+    params.target.canonicalKey,
+    params.target.entry,
+  );
+  if (
+    role === "viewer" &&
+    audienceAccess &&
+    audienceAccess.mode !== "unrestricted" &&
+    (visibility === "draft" ||
+      !canReadSessionAccess(
+        params.cfg,
+        params.target.canonicalKey,
+        params.target.entry,
+        prepareSessionCreatorProfile(
+          sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client))?.id,
+        ),
+      ))
+  ) {
+    return hiddenSessionNotFound(params.target.canonicalKey);
+  }
   if (
     (sessionCap === "none" && role !== "owner" && role !== "admin") ||
     (sessionCap === "invited" && role === "viewer")
@@ -696,7 +763,7 @@ export function authorizeSessionMutationTargetPolicy(
     ownerRefusalMessage?: string;
     policy?: Pick<
       ReturnType<typeof import("./session-sharing-read.js").prepareProjectedSessionSharing>,
-      "sessionCap" | "roleForTarget" | "accessForTarget"
+      "sessionCap" | "capForTarget" | "roleForTarget" | "accessForTarget"
     >;
   },
 ): ErrorShape | null {
@@ -710,7 +777,7 @@ export function authorizeSessionMutationTargetPolicy(
     },
     policy
       ? {
-          value: policy.sessionCap,
+          value: policy.capForTarget(params.target),
           role: policy.roleForTarget(params.target),
           access: policy.accessForTarget(params.target),
         }

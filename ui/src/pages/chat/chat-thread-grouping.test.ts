@@ -83,6 +83,34 @@ function expectHistory(messages: unknown[], shown: number[], folded: number[]) {
 }
 beforeEach(() => resetChatThreadState());
 
+it("groups adjacent Telegram messages by display profile while retaining their channel sender", () => {
+  const sender = {
+    type: "observation",
+    id: "telegram-alex",
+    pluginId: "telegram",
+    accountId: "default",
+    senderKind: "human",
+  };
+  const rows = [undefined, "alex", "alex", undefined].map((displayProfileId, index) =>
+    message("user", `Message ${index}`, index + 1, {
+      __openclaw: {
+        senderId: sender.id,
+        senderIdentity: sender,
+        ...(displayProfileId ? { senderDisplayProfileId: displayProfileId } : {}),
+      },
+    }),
+  );
+
+  const groups = groupsOf(groupHistory(rows));
+  expect(groups.map((group) => group.messages.length)).toEqual([1, 2, 1]);
+  expect(groups.map((group) => group.sender?.displayProfileId)).toEqual([
+    undefined,
+    "alex",
+    undefined,
+  ]);
+  expect(groups.map((group) => group.sender?.identity)).toEqual([sender, sender, sender]);
+});
+
 it("folds only recorded OpenAI work as consecutive turns and the selected model change", () => {
   const claude = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
   const gpt = { provider: "clawrouter", model: "openai/gpt-5.5" };

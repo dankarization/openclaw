@@ -58,6 +58,7 @@ import type { UserBackgroundReadCommand } from "./user-background.types.js";
 import type { UserProfileAvatarReadCommand } from "./user-profiles-avatar.types.js";
 import type {
   UserChannelIdentitySelector,
+  UserChannelIdentityLink,
   CachedGitHubIdentityBinding,
 } from "./user-profiles.types.js";
 
@@ -179,6 +180,10 @@ export type OpenClawStateReadCommand =
   | { type: "userProfiles.identity"; profileId: string }
   | UserBackgroundReadCommand
   | UserProfileAvatarReadCommand
+  | {
+      type: "userProfiles.channelIdentity.displays";
+      candidates: readonly UserChannelIdentityLink[];
+    }
   | { type: "userProfiles.channelIdentity.list"; profileId: string }
   | { type: "userProfiles.channelIdentity.resolve"; identity: UserChannelIdentitySelector }
   | ({ type: "userProfiles.githubIdentity.cached" } & CachedGitHubIdentityBinding)
