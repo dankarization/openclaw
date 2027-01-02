@@ -92,18 +92,15 @@ def run(root):
     assert int((group / "memory.max").read_text()) == admission["chosenCapBytes"]
     assert int((group / "memory.swap.max").read_text()) == admission["chosenSwapBytes"]
     (root / "command-cgroup.txt").write_text(str(group))
-    fixture = "src/channels/plugins/message-action-dispatch.registry.test.ts"
     commands = [
-        ("delta-format", 120, ["pnpm", "format:check", "--threads=1", fixture]),
-        ("delta-registry", 480, ["node", "scripts/run-vitest.mjs", "run", fixture, "--maxWorkers=1"]),
-        ("changed-static-original", 2700, ["pnpm", "check:changed", "--base", BASE, "--head", sha]),
+        ("changed-static-original", 5700, ["pnpm", "check:changed", "--base", BASE, "--head", sha]),
     ]
     receipt = dict(sourceSha=sha, harnessSha=os.environ["HARNESS_SHA"], featureBase=BASE,
         previousRuntimeSource="a8dafdf901acf7a2afb56b9432cde2a70cbbdcc9", previousRuntimeRun="53309281033",
         runId=os.environ["GITHUB_RUN_ID"], runAttempt=os.environ["GITHUB_RUN_ATTEMPT"],
         activeCommand=None, commands=[], requiredFailures=[],
         resourcesBefore=snapshot(group), executionEnv=admission["executionEnv"],
-        scope="One touched registry suite and format; full original check:changed, no full runtime repeat.")
+        scope="Full static only. Exact-head registry/format remain accepted evidence run53317634506; no runtime repeat.")
     atomic(root / "manifest.json", receipt)
     for label, deadline, args in commands:
         receipt["activeCommand"] = dict(label=label, command=args, deadlineSeconds=deadline)

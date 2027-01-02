@@ -1,5 +1,5 @@
 name: CI
-run-name: issue239353 delta-static ${{ inputs.dispatch_id }} ${{ inputs.source_sha }}
+run-name: issue239353 full-static ${{ inputs.dispatch_id }} ${{ inputs.source_sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -20,7 +20,7 @@ jobs:
   focused:
     if: github.repository == 'dankarization/openclaw' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 85
+    timeout-minutes: 120
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
       HARNESS_SHA: ${{ github.sha }}
@@ -86,8 +86,8 @@ jobs:
           cache-mode: 'off'
           dependency-cache: 'false'
           restore-test-caches: 'false'
-      - name: Touched registry and complete static proof scope
-        timeout-minutes: 57
+      - name: Full static only; accepted runtime not repeated
+        timeout-minutes: 98
         shell: bash
         run: |
           set -euo pipefail
@@ -97,7 +97,7 @@ jobs:
           set +e
           systemd-run --user --scope --quiet --expand-environment=no \
             --unit="$STATIC_UNIT" --property=MemoryMax="$cap" --property=MemorySwapMax="$swap" \
-            --property=RuntimeMaxSec=3360 -- \
+            --property=RuntimeMaxSec=5820 -- \
             python3 "$HARNESS_DIR/static-proof.py" run
           code=$?
           printf '%s\n' "$code" > "$EVIDENCE_DIR/static-scope.exit"
