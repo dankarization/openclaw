@@ -54,7 +54,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git fetch --no-tags --depth=1 https://github.com/dankarization/openclaw.git "$HARNESS_SHA"
           git merge-base --is-ancestor d66eb8ac9c0442e5c8dee1923a533d89d5c5561a "$SOURCE_SHA"
-          for file in package-probe.sh package-resume.sh package-proof.py package-input-verify.py; do
+          for file in package-probe.sh package-resume.sh package-proof.py package-input-verify.py consumer-type-prerequisite.py; do
             git show "$HARNESS_SHA:.github/issue239353/$file" > "$HARNESS_DIR/$file"
           done
           sha256sum "$HARNESS_DIR/"* > "$EVIDENCE_DIR/harness-inputs.sha256"

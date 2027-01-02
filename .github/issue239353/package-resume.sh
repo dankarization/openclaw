@@ -77,6 +77,7 @@ phase installed-version 30s node "$INSTALLED/openclaw.mjs" --version
 phase installed-help 45s node "$INSTALLED/openclaw.mjs" --help
 phase installed-onboard-help 45s node "$INSTALLED/openclaw.mjs" onboard --help
 phase installed-doctor-help 45s node "$INSTALLED/openclaw.mjs" doctor --help
+phase consumer-type-prerequisite 30s python3 "$HARNESS_DIR/consumer-type-prerequisite.py" "$SOURCE_ROOT" "$CONSUMER" "$EVIDENCE"
 cat > "$CONSUMER/scoped-edit-consumer.mts" <<'TS'
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 export function probe(context: ChannelMessageActionContext) {
