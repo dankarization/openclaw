@@ -100,10 +100,11 @@ export function probe(context: ChannelMessageActionContext) {
   context.assertScheduledMessageEdit?.({ target: "synthetic-target", messageId: "42" });
 }
 TS
-phase packed-feature-types 4m "$SOURCE_ROOT/node_modules/.bin/tsgo" \
+printf '%s\n' '{"files":["scoped-edit-consumer.mts"]}' > "$CONSUMER/tsconfig.json"
+phase packed-feature-types 4m node "$SOURCE_ROOT/scripts/run-tsgo.mjs" \
   --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2023 \
   --types node --typeRoots "$SOURCE_ROOT/node_modules/@types" \
-  "$CONSUMER/scoped-edit-consumer.mts"
+  --project "$CONSUMER/tsconfig.json"
 (
   cd "$CONSUMER"
   phase packed-sdk-import 45s node --input-type=module -e \

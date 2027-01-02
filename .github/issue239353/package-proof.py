@@ -66,7 +66,7 @@ def run(root):
     assert int((group / "memory.max").read_text()) == admission["chosenCapBytes"]
     assert (group / "memory.swap.max").read_text().strip() == "0"
     (root / "command-cgroup.txt").write_text(str(group))
-    payload = pathlib.Path(os.environ["HARNESS_DIR"]) / "package-probe.sh"
+    payload = pathlib.Path(os.environ["HARNESS_DIR"]) / "package-resume.sh"
     receipt = dict(sourceSha=os.environ["SOURCE_SHA"], harnessSha=os.environ["HARNESS_SHA"],
         runId=os.environ["GITHUB_RUN_ID"], runAttempt=os.environ["GITHUB_RUN_ATTEMPT"],
         active=True, resourcesBefore=snapshot(group), command=["bash", str(payload)],
@@ -118,7 +118,7 @@ def seal(root):
     shutil.copytree(root, final)
     rows = []
     for p in sorted(final.rglob("*")):
-        if p.is_file() and p.name != "SHA256SUMS":
+        if p.is_file() and p != final / "SHA256SUMS":
             rows.append(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + str(p.relative_to(final)))
     (final / "SHA256SUMS").write_text("\n".join(rows) + "\n")
     for row in rows:
