@@ -93,7 +93,7 @@ def run(root):
     assert int((group / "memory.swap.max").read_text()) == admission["chosenSwapBytes"]
     (root / "command-cgroup.txt").write_text(str(group))
     commands = [
-        ("changed-static-original", 5700, ["pnpm", "check:changed", "--base", BASE, "--head", sha]),
+        ("changed-static-original", 5400, ["pnpm", "check:changed", "--base", BASE, "--head", sha]),
     ]
     receipt = dict(sourceSha=sha, harnessSha=os.environ["HARNESS_SHA"], featureBase=BASE,
         previousRuntimeSource="a8dafdf901acf7a2afb56b9432cde2a70cbbdcc9", previousRuntimeRun="53309281033",

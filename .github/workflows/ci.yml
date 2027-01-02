@@ -87,7 +87,7 @@ jobs:
           dependency-cache: 'false'
           restore-test-caches: 'false'
       - name: Full static only; accepted runtime not repeated
-        timeout-minutes: 98
+        timeout-minutes: 94
         shell: bash
         run: |
           set -euo pipefail
@@ -97,7 +97,7 @@ jobs:
           set +e
           systemd-run --user --scope --quiet --expand-environment=no \
             --unit="$STATIC_UNIT" --property=MemoryMax="$cap" --property=MemorySwapMax="$swap" \
-            --property=RuntimeMaxSec=5820 -- \
+            --property=RuntimeMaxSec=5520 -- \
             python3 "$HARNESS_DIR/static-proof.py" run
           code=$?
           printf '%s\n' "$code" > "$EVIDENCE_DIR/static-scope.exit"
