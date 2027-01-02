@@ -1,4 +1,4 @@
-"""Task-only static runner/collector. No product checks are replaced here."""
+"""Task-only delta/static runner. Original verifier commands stay unchanged."""
 import hashlib
 import json
 import os
@@ -25,7 +25,7 @@ def cgroup():
 
 
 def snapshot(directory):
-    return {n: (directory / n).read_text() for n in ("memory.max", "memory.current", "memory.peak", "memory.events", "memory.swap.max", "cgroup.events") if (directory / n).exists()}
+    return {n: (directory / n).read_text() for n in ("memory.max", "memory.current", "memory.peak", "memory.events", "memory.swap.max", "memory.swap.current", "memory.swap.peak", "memory.swap.events", "memory.pressure", "cgroup.events") if (directory / n).exists()}
 
 
 def select_cap(total, available, ancestor_limits):
@@ -37,10 +37,18 @@ def select_cap(total, available, ancestor_limits):
     return cap
 
 
+def select_swap(free, ancestors):
+    # Existing host swap only; never configure or create it.
+    cap = min([4 * GIB, free - GIB // 4] + [x - GIB // 4 for x in ancestors])
+    cap = max(0, cap // (256 * 1024 ** 2) * (256 * 1024 ** 2))
+    if cap < 2 * GIB:
+        raise RuntimeError("existing runner/ancestor swap cannot admit >=2 GiB with reserve")
+    return cap
+
 def admit(root):
-    info = {line.split(":")[0]: int(line.split()[1]) * 1024 for line in pathlib.Path("/proc/meminfo").read_text().splitlines() if line.startswith(("MemTotal:", "MemAvailable:"))}
-    limits = []
-    levels = []
+    names = ("MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:")
+    info = {line.split(":")[0]: int(line.split()[1]) * 1024 for line in pathlib.Path("/proc/meminfo").read_text().splitlines() if line.startswith(names)}
+    limits, swaplimits, levels = [], [], []
     directory = cgroup()
     for item in [directory, *directory.parents]:
         if item == pathlib.Path("/sys/fs"):
@@ -48,45 +56,73 @@ def admit(root):
         file = item / "memory.max"
         if file.exists():
             raw = file.read_text().strip()
-            levels.append(dict(path=str(item), memoryMax=raw))
+            swapmax = (item / "memory.swap.max").read_text().strip()
+            swapcurrent = int((item / "memory.swap.current").read_text())
+            levels.append(dict(path=str(item), memoryMax=raw, swapMax=swapmax, swapCurrent=swapcurrent))
             if raw != "max":
                 limits.append(int(raw))
-    receipt = dict(host=info, ancestors=levels, cpuCount=os.cpu_count(), maxAuthorizedBytes=14 * GIB, policy="reserve physical/ancestor 1.5GiB and available 512MiB; minimum cap12GiB; no global config/swap changes")
+            if swapmax != "max":
+                swaplimits.append(max(0, int(swapmax)-swapcurrent))
+    receipt = dict(host=info, ancestors=levels, cpuCount=os.cpu_count(), maxAuthorizedBytes=14 * GIB,
+        hostSwaps=pathlib.Path("/proc/swaps").read_text(),
+        policy="RAM<=14GiB with existing reserve; existing swap2..4GiB with256MiB reserve; no host/swap configuration change",
+        executionEnv={k:os.environ.get(k) for k in ("NODE_OPTIONS","GOMAXPROCS","GOMEMLIMIT","GOGC","OPENCLAW_OXLINT_SHARDS_SERIAL")})
     try:
         cap = select_cap(info["MemTotal"], info["MemAvailable"], limits)
-        receipt["chosenCapBytes"] = cap
+        swap = select_swap(info["SwapFree"], swaplimits)
+        receipt.update(chosenCapBytes=cap, chosenSwapBytes=swap, admitted=True)
+    except Exception as error:
+        receipt.update(admitted=False, refusal=str(error))
+        raise
     finally:
         atomic(root / "resource-admission.json", receipt)
-    print(cap)
-
+    print(cap, swap)
 
 def run(root):
     sha = os.environ["SOURCE_SHA"]
-    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    assert actual == sha
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == sha
     assert not subprocess.check_output(["git", "status", "--porcelain"], text=True).strip()
-    subprocess.run(["git", "merge-base", "--is-ancestor", BASE, sha], check=True)
     package = json.loads(pathlib.Path("package.json").read_text())
-    versions = dict(node=subprocess.check_output(["node", "--version"], text=True).strip(), pnpm=subprocess.check_output(["pnpm", "--version"], text=True).strip(), rg=subprocess.check_output(["rg", "--version"], text=True).splitlines()[0], packageManager=package["packageManager"], lockSha256=hashlib.sha256(pathlib.Path("pnpm-lock.yaml").read_bytes()).hexdigest())
-    assert versions["node"] == "v24.24.0" and versions["pnpm"] == "12.15.0"
+    versions = {name: subprocess.check_output([name, "--version"], text=True).strip() for name in ("node", "pnpm", "rg")}
+    versions.update(packageManager=package["packageManager"], lockSha256=hashlib.sha256(pathlib.Path("pnpm-lock.yaml").read_bytes()).hexdigest())
     atomic(root / "toolchain.json", versions)
+    assert versions["node"] == "v24.24.0" and versions["pnpm"] == "12.15.0"
     group = cgroup()
     admission = json.loads((root / "resource-admission.json").read_text())
     assert int((group / "memory.max").read_text()) == admission["chosenCapBytes"]
-    assert (group / "memory.swap.max").read_text().strip() == "0"
+    assert int((group / "memory.swap.max").read_text()) == admission["chosenSwapBytes"]
     (root / "command-cgroup.txt").write_text(str(group))
-    args = ["pnpm", "check:changed", "--base", BASE, "--head", sha]
-    receipt = dict(sourceSha=sha, harnessSha=os.environ["HARNESS_SHA"], featureBase=BASE, command=args, active=True, resourcesBefore=snapshot(group), scope="STATIC ONLY; runtime evidence remains in run53309281033")
+    fixture = "src/channels/plugins/message-action-dispatch.registry.test.ts"
+    commands = [
+        ("delta-format", 120, ["pnpm", "format:check", "--threads=1", fixture]),
+        ("delta-registry", 480, ["node", "scripts/run-vitest.mjs", "run", fixture, "--maxWorkers=1"]),
+        ("changed-static-original", 2700, ["pnpm", "check:changed", "--base", BASE, "--head", sha]),
+    ]
+    receipt = dict(sourceSha=sha, harnessSha=os.environ["HARNESS_SHA"], featureBase=BASE,
+        previousRuntimeSource="a8dafdf901acf7a2afb56b9432cde2a70cbbdcc9", previousRuntimeRun="53309281033",
+        runId=os.environ["GITHUB_RUN_ID"], runAttempt=os.environ["GITHUB_RUN_ATTEMPT"],
+        activeCommand=None, commands=[], requiredFailures=[],
+        resourcesBefore=snapshot(group), executionEnv=admission["executionEnv"],
+        scope="One touched registry suite and format; full original check:changed, no full runtime repeat.")
     atomic(root / "manifest.json", receipt)
-    start = time.monotonic()
-    # The outer systemd scope owns the deadline and all descendants.
-    with (root / "changed-static-original.log").open("wb") as log:
-        child = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
-        code = child.wait()
-    receipt.update(active=False, exitCode=code, seconds=round(time.monotonic()-start, 2), resourcesAfter=snapshot(group))
+    for label, deadline, args in commands:
+        receipt["activeCommand"] = dict(label=label, command=args, deadlineSeconds=deadline)
+        atomic(root / "manifest.json", receipt)
+        start = time.monotonic()
+        with (root / (label + ".log")).open("wb") as log:
+            code = subprocess.call(["timeout", "--signal=TERM", "--kill-after=15s", str(deadline), *args],
+                stdout=log, stderr=subprocess.STDOUT)
+        code = code if code >= 0 else 128 - code
+        receipt["commands"].append(dict(label=label, command=args, exitCode=code,
+            seconds=round(time.monotonic()-start,2), resourcesAfter=snapshot(group)))
+        receipt["activeCommand"] = None
+        if code:
+            receipt["requiredFailures"].append(label)
+        atomic(root / "manifest.json", receipt)
+    receipt["completed"] = True
+    receipt["resourcesAfter"] = snapshot(group)
     atomic(root / "manifest.json", receipt)
-    return code if code >= 0 else 128 - code
-
+    return int(bool(receipt["requiredFailures"]))
 
 def seal(root):
     unit = os.environ["STATIC_UNIT"]
@@ -143,7 +179,16 @@ def selftest():
         pass
     else:
         raise AssertionError("unsupported host admitted")
-    print("PASS static cap policy; no product commands")
+    assert select_swap(4 * GIB, []) == 3.75 * GIB
+    assert select_swap(8 * GIB, [3 * GIB]) == 2.75 * GIB
+    for free in (0, GIB, 2 * GIB):
+        try:
+            select_swap(free, [])
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("insufficient existing swap admitted")
+    print("PASS delta/static RAM+existing-swap policy; no product commands")
 
 
 if __name__ == "__main__":

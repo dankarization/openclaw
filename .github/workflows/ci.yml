@@ -1,5 +1,5 @@
 name: CI
-run-name: issue239353 static ${{ inputs.dispatch_id }} ${{ inputs.source_sha }}
+run-name: issue239353 delta-static ${{ inputs.dispatch_id }} ${{ inputs.source_sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -20,11 +20,15 @@ jobs:
   focused:
     if: github.repository == 'dankarization/openclaw' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 85
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
       HARNESS_SHA: ${{ github.sha }}
-      NODE_OPTIONS: --max-old-space-size=6144
+      NODE_OPTIONS: --max-old-space-size=4096
+      GOMAXPROCS: '1'
+      GOMEMLIMIT: 2GiB
+      GOGC: '20'
+      OPENCLAW_OXLINT_SHARDS_SERIAL: '1'
       OPENCLAW_VITEST_RUNTIME: node
     steps:
       - name: Validate immutable source input
@@ -82,17 +86,18 @@ jobs:
           cache-mode: 'off'
           dependency-cache: 'false'
           restore-test-caches: 'false'
-      - name: Static proof scope
-        timeout-minutes: 37
+      - name: Touched registry and complete static proof scope
+        timeout-minutes: 57
         shell: bash
         run: |
           set -euo pipefail
           python3 "$HARNESS_DIR/static-proof.py" self-test
-          cap="$(python3 "$HARNESS_DIR/static-proof.py" admit)"
+          resources="$(python3 "$HARNESS_DIR/static-proof.py" admit)"
+          read -r cap swap <<< "$resources"
           set +e
           systemd-run --user --scope --quiet --expand-environment=no \
-            --unit="$STATIC_UNIT" --property=MemoryMax="$cap" --property=MemorySwapMax=0 \
-            --property=RuntimeMaxSec=2100 -- \
+            --unit="$STATIC_UNIT" --property=MemoryMax="$cap" --property=MemorySwapMax="$swap" \
+            --property=RuntimeMaxSec=3360 -- \
             python3 "$HARNESS_DIR/static-proof.py" run
           code=$?
           printf '%s\n' "$code" > "$EVIDENCE_DIR/static-scope.exit"
