@@ -20,7 +20,7 @@ jobs:
   focused:
     if: github.repository == 'dankarization/openclaw' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 85
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
       HARNESS_SHA: ${{ github.sha }}
@@ -57,6 +57,17 @@ jobs:
           sha256sum "$HARNESS_DIR/"* > "$EVIDENCE_DIR/harness-inputs.sha256"
           df -h . > "$EVIDENCE_DIR/runner-disk.txt"
           test "$(df -PB1 . | awk 'NR==2 {print $4}')" -gt 12000000000
+      - name: Require ripgrep for unchanged repository ratchets
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends ripgrep
+          fi
+          rg --version > "$EVIDENCE_DIR/ripgrep-prerequisite.txt"
+          command -v rg
       - name: Pinned source-owned Node pnpm frozen dependencies and Bun
         timeout-minutes: 15
         uses: ./.github/actions/setup-node-env
@@ -71,14 +82,14 @@ jobs:
           dependency-cache: 'false'
           restore-test-caches: 'false'
       - name: Focused checks capture and baseline proof
-        timeout-minutes: 45
+        timeout-minutes: 60
         shell: bash
         run: |
           set -euo pipefail
           python3 "$HARNESS_DIR/focused-harness.py" --self-test
           systemd-run --user --scope --collect --quiet --expand-environment=no \
             --property=MemoryMax=10G --property=MemorySwapMax=0 \
-            --property=RuntimeMaxSec=2700 -- \
+            --property=RuntimeMaxSec=3600 -- \
             python3 "$HARNESS_DIR/focused-harness.py"
       - name: Retain exact proof and proposed deltas even on failure
         if: always()

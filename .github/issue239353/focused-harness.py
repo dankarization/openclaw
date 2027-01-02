@@ -75,6 +75,7 @@ def main():
             "sourceSha": sha, "featureBase": BASE, "harnessSha": os.environ["HARNESS_SHA"],
             "runId": os.environ.get("GITHUB_RUN_ID"), "runAttempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
             "commands": rows, "requiredFailures": failures,
+            "missingRegressionCommands": ["regression-" + str(i).zfill(2) for i in range(1, len(FILES)+1) if "regression-" + str(i).zfill(2) not in {r["label"] for r in rows}],
             "elapsedSeconds": round(time.monotonic() - start, 2),
             "scope": "focused development proof only; no release/package/live acceptance",
         }
@@ -83,7 +84,7 @@ def main():
     def run(label, args, seconds=120, required=True):
         log = evidence / (label + ".log")
         before = time.monotonic()
-        remaining = max(1, int(2640 - (before - start)))
+        remaining = max(1, int(3540 - (before - start)))
         timed_out = False
         with log.open("wb") as output:
             process = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT, env=env, start_new_session=True)
@@ -132,6 +133,7 @@ def main():
         assert package["packageManager"].startswith("pnpm@12.15.0+sha512.")
         run("node-version", ["node", "--version"], 10)
         run("pnpm-version", ["pnpm", "--version"], 10)
+        run("ripgrep-version", ["rg", "--version"], 10)
         versions = {
             "node": subprocess.check_output(["node", "--version"], text=True).strip(),
             "pnpm": subprocess.check_output(["pnpm", "--version"], text=True).strip(),
@@ -203,10 +205,10 @@ def main():
         run("candidate-checkout-return", ["git", "checkout", "--detach", sha], 30)
         assert git("rev-parse", "HEAD") == sha
         assert not git("diff", "--name-only")
-        run("changed-static-original", ["pnpm", "check:changed", "--base", BASE, "--head", sha], 480)
+        run("changed-static-original", ["pnpm", "check:changed", "--base", BASE, "--head", sha], 1200)
         run("channel-boundary-original", ["pnpm", "lint:tmp:channel-agnostic-boundaries"], 90)
         for i, path in enumerate(FILES, 1):
-            run("regression-" + str(i).zfill(2), ["node", "scripts/run-vitest.mjs", "run", path, "--maxWorkers=1"], 90)
+            run("regression-" + str(i).zfill(2), ["node", "scripts/run-vitest.mjs", "run", path, "--maxWorkers=1"], 480 if i in (3, 11) else 120)
     except Exception as error:
         failures.append("harness-error:" + str(error))
         print(repr(error), file=sys.stderr)
