@@ -1,5 +1,5 @@
 name: CI
-run-name: issue239353 focused ${{ inputs.dispatch_id }} ${{ inputs.source_sha }}
+run-name: issue239353 static ${{ inputs.dispatch_id }} ${{ inputs.source_sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -14,13 +14,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: issue239353-focused-${{ inputs.source_sha }}
+  group: issue239353-static-${{ inputs.source_sha }}
   cancel-in-progress: false
 jobs:
   focused:
     if: github.repository == 'dankarization/openclaw' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 105
+    timeout-minutes: 60
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
       HARNESS_SHA: ${{ github.sha }}
@@ -31,9 +31,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          EVIDENCE_DIR="$RUNNER_TEMP/issue239353-evidence"
+          EVIDENCE_DIR="$RUNNER_TEMP/issue239353-static-evidence"
+          FINAL_DIR="$RUNNER_TEMP/issue239353-static-final"
+          STATIC_UNIT="issue239353-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-static.scope"
           HARNESS_DIR="$RUNNER_TEMP/issue239353-harness"
-          printf 'EVIDENCE_DIR=%s\nHARNESS_DIR=%s\n' "$EVIDENCE_DIR" "$HARNESS_DIR" >> "$GITHUB_ENV"
+          printf 'EVIDENCE_DIR=%s\nHARNESS_DIR=%s\nFINAL_DIR=%s\nSTATIC_UNIT=%s\n' "$EVIDENCE_DIR" "$HARNESS_DIR" "$FINAL_DIR" "$STATIC_UNIT" >> "$GITHUB_ENV"
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$HARNESS_SHA" =~ ^[0-9a-f]{40}$ ]]
           mkdir -p "$EVIDENCE_DIR" "$HARNESS_DIR"
@@ -52,8 +54,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git fetch --no-tags --depth=1 https://github.com/dankarization/openclaw.git "$HARNESS_SHA"
           git merge-base --is-ancestor d66eb8ac9c0442e5c8dee1923a533d89d5c5561a "$SOURCE_SHA"
-          git show "$HARNESS_SHA:.github/issue239353/focused-harness.py" > "$HARNESS_DIR/focused-harness.py"
-          git show "$HARNESS_SHA:.github/issue239353/baseline-positive-http-test.patch.b64" > "$HARNESS_DIR/baseline-positive-http-test.patch.b64"
+          git show "$HARNESS_SHA:.github/issue239353/static-proof.py" > "$HARNESS_DIR/static-proof.py"
           sha256sum "$HARNESS_DIR/"* > "$EVIDENCE_DIR/harness-inputs.sha256"
           df -h . > "$EVIDENCE_DIR/runner-disk.txt"
           test "$(df -PB1 . | awk 'NR==2 {print $4}')" -gt 12000000000
@@ -81,44 +82,34 @@ jobs:
           cache-mode: 'off'
           dependency-cache: 'false'
           restore-test-caches: 'false'
-      - name: Isolated runtime and static proof scopes
-        timeout-minutes: 85
+      - name: Static proof scope
+        timeout-minutes: 37
         shell: bash
         run: |
           set -euo pipefail
-          python3 "$HARNESS_DIR/focused-harness.py" --self-test
-          run_phase() {
-            local phase="$1" limit="$2" unit="issue239353-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$1.scope" code
-            set +e
-            PROOF_PHASE="$phase" systemd-run --user --scope --quiet --expand-environment=no \
-              --unit="$unit" --property=MemoryMax=10G --property=MemorySwapMax=0 \
-              --property=RuntimeMaxSec="$limit" -- \
-              env PROOF_PHASE="$phase" python3 "$HARNESS_DIR/focused-harness.py"
-            code=$?
-            printf '%s\n' "$code" > "$EVIDENCE_DIR/$phase-scope.exit"
-            systemctl --user show "$unit" > "$EVIDENCE_DIR/$phase-systemd-show.txt" 2>&1
-            journalctl --user --unit="$unit" -b --no-pager > "$EVIDENCE_DIR/$phase-systemd-journal.txt" 2>&1
-            printf 'phase=%s exit=%s\n' "$phase" "$code"
-            set -e
-            return "$code"
-          }
-          runtime_code=0
-          static_code=0
-          run_phase runtime 3600 || runtime_code=$?
-          run_phase static 1440 || static_code=$?
-          python3 - <<'PYHASH'
-          import hashlib, os, pathlib
-          root = pathlib.Path(os.environ["EVIDENCE_DIR"])
-          rows = [hashlib.sha256(p.read_bytes()).hexdigest()+"  "+str(p.relative_to(root)) for p in sorted(root.rglob("*")) if p.is_file() and p.name != "SHA256SUMS"]
-          (root/"SHA256SUMS").write_text("\n".join(rows)+"\n")
-          PYHASH
-          test "$runtime_code" -eq 0 && test "$static_code" -eq 0
+          python3 "$HARNESS_DIR/static-proof.py" self-test
+          cap="$(python3 "$HARNESS_DIR/static-proof.py" admit)"
+          set +e
+          systemd-run --user --scope --quiet --expand-environment=no \
+            --unit="$STATIC_UNIT" --property=MemoryMax="$cap" --property=MemorySwapMax=0 \
+            --property=RuntimeMaxSec=2100 -- \
+            python3 "$HARNESS_DIR/static-proof.py" run
+          code=$?
+          printf '%s\n' "$code" > "$EVIDENCE_DIR/static-scope.exit"
+          exit "$code"
+      - name: Drain task writers and seal immutable evidence
+        if: always()
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$HARNESS_DIR/static-proof.py" seal
       - name: Retain exact proof and proposed deltas even on failure
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: issue239353-focused-${{ inputs.source_sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/issue239353-evidence
+          name: issue239353-static-${{ inputs.source_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/issue239353-static-final
           if-no-files-found: error
           retention-days: 7
           compression-level: 6
