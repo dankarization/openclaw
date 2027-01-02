@@ -24,8 +24,6 @@ jobs:
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
       HARNESS_SHA: ${{ github.sha }}
-      EVIDENCE_DIR: ${{ runner.temp }}/issue239353-evidence
-      HARNESS_DIR: ${{ runner.temp }}/issue239353-harness
       NODE_OPTIONS: --max-old-space-size=6144
       OPENCLAW_VITEST_RUNTIME: node
     steps:
@@ -33,6 +31,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          EVIDENCE_DIR="$RUNNER_TEMP/issue239353-evidence"
+          HARNESS_DIR="$RUNNER_TEMP/issue239353-harness"
+          printf 'EVIDENCE_DIR=%s\nHARNESS_DIR=%s\n' "$EVIDENCE_DIR" "$HARNESS_DIR" >> "$GITHUB_ENV"
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$HARNESS_SHA" =~ ^[0-9a-f]{40}$ ]]
           mkdir -p "$EVIDENCE_DIR" "$HARNESS_DIR"
