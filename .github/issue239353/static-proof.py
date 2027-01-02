@@ -92,15 +92,13 @@ def run(root):
     assert int((group / "memory.max").read_text()) == admission["chosenCapBytes"]
     assert int((group / "memory.swap.max").read_text()) == admission["chosenSwapBytes"]
     (root / "command-cgroup.txt").write_text(str(group))
-    commands = [
-        ("changed-static-original", 5400, ["pnpm", "check:changed", "--base", BASE, "--head", sha]),
-    ]
+    commands = [('delta-format', 120, ['pnpm', 'format:check', '--threads=1', 'src/cron/execution-context-admission.test.ts', 'src/cron/service/jobs-validation.test.ts']), ('core-changed-lint', 480, ['node', 'scripts/run-oxlint.mjs', '--tsconfig', 'config/tsconfig/oxlint.core.json', 'src/channels/plugins/message-action-dispatch.registry.test.ts', 'src/channels/plugins/message-action-dispatch.ts', 'src/cron/execution-context-admission.test.ts', 'src/cron/service/jobs-validation.test.ts', 'src/cron/session-run.test.ts', 'src/cron/session-run.ts', 'src/gateway/server-methods/cron-add.ts', 'src/gateway/server-methods/cron-caller-scope.test.ts', 'src/gateway/server-methods/cron-caller-scope.ts']), ('lint-fixture-suite-1', 480, ['node', 'scripts/run-vitest.mjs', 'run', 'src/cron/execution-context-admission.test.ts', '--maxWorkers=1']), ('lint-fixture-suite-2', 480, ['node', 'scripts/run-vitest.mjs', 'run', 'src/cron/service/jobs-validation.test.ts', '--maxWorkers=1']), ('services-cron-types', 480, ['node', 'scripts/run-tsgo.mjs', '-p', 'test/tsconfig/tsconfig.core.test.services-cron.json']), ('tail-guard-1', 180, ['pnpm', 'check:database-first-legacy-stores']), ('tail-guard-2', 180, ['pnpm', 'check:media-download-helpers']), ('tail-guard-3', 180, ['pnpm', 'check:runtime-sidecar-loaders']), ('tail-guard-4', 180, ['pnpm', 'check:import-cycles']), ('tail-guard-5', 180, ['pnpm', 'lint:webhook:no-low-level-body-read']), ('tail-guard-6', 180, ['pnpm', 'lint:auth:no-pairing-store-group']), ('tail-guard-7', 180, ['pnpm', 'lint:auth:pairing-account-scope']), ('extensions-full-canonical-shards', 4800, ['node', '--import', './scripts/tsx.mjs', 'scripts/run-oxlint-shards.mts', '--only=extensions', '--extension-stripe=1/1'])]
     receipt = dict(sourceSha=sha, harnessSha=os.environ["HARNESS_SHA"], featureBase=BASE,
         previousRuntimeSource="a8dafdf901acf7a2afb56b9432cde2a70cbbdcc9", previousRuntimeRun="53309281033",
         runId=os.environ["GITHUB_RUN_ID"], runAttempt=os.environ["GITHUB_RUN_ATTEMPT"],
         activeCommand=None, commands=[], requiredFailures=[],
         resourcesBefore=snapshot(group), executionEnv=admission["executionEnv"],
-        scope="Full static only. Exact-head registry/format remain accepted evidence run53317634506; no runtime repeat.")
+        scope="Explicit coverage-mapped lint/static tail and two fixture controls ONLY; no aggregate full-static pass without main mapping.")
     atomic(root / "manifest.json", receipt)
     for label, deadline, args in commands:
         receipt["activeCommand"] = dict(label=label, command=args, deadlineSeconds=deadline)
