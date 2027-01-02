@@ -102,8 +102,8 @@ def seal(root):
     if not pathfile.exists():
         # No product process may be assumed dead merely because its receipt is missing.
         state = subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit])
-        if state.returncode == 0:
-            raise RuntimeError("scope is active without cgroup receipt; refusing to seal")
+        if state.returncode not in (3, 4):
+            raise RuntimeError("scope is active or state is unknown without cgroup receipt; refusing to seal")
     if pathfile.exists():
         path = pathlib.Path(pathfile.read_text())
         assert path.is_relative_to("/sys/fs/cgroup") and path.name == unit
