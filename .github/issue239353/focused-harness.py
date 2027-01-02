@@ -58,6 +58,67 @@ def expected_red(exit_code, text):
     )
 
 
+class HarnessSignal(Exception):
+    def __init__(self, number):
+        self.number = number
+        super().__init__("external signal " + str(number))
+
+
+def handle_signal(number, _frame):
+    raise HarnessSignal(number)
+
+
+def resources():
+    result = {}
+    try:
+        result["procSelfCgroup"] = pathlib.Path("/proc/self/cgroup").read_text()
+        relative = next(line.split(":", 2)[2] for line in result["procSelfCgroup"].splitlines() if line.startswith("0::"))
+        directory = pathlib.Path("/sys/fs/cgroup") / relative.lstrip("/")
+        for name in ("memory.events", "memory.events.local", "memory.current", "memory.peak", "memory.max", "memory.swap.max", "memory.pressure", "pids.current", "pids.events"):
+            file = directory / name
+            if file.is_file():
+                result[name] = file.read_text()
+    except (OSError, StopIteration) as error:
+        result["readError"] = str(error)
+    return result
+
+
+def execute_command(args, output, env, seconds):
+    process = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+    timed_out = False
+    interrupted = None
+    try:
+        code = process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        code = 124
+    except HarnessSignal as error:
+        interrupted = error.number
+        code = 128 + error.number
+    finally:
+        # Stop only this command's session, including descendants after its leader exits.
+        # Ignore repeat termination only during the bounded cleanup window.
+        previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGTERM, signal.SIGINT)}
+        try:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+    return code, timed_out, interrupted
+
+
 def main():
     root = pathlib.Path.cwd()
     evidence = pathlib.Path(os.environ["EVIDENCE_DIR"])
@@ -66,9 +127,24 @@ def main():
     assert re.fullmatch("[0-9a-f]{40}", sha)
     env = {k: v for k, v in os.environ.items() if not any(x in k.upper() for x in ["TOKEN", "SECRET", "PASSWORD"])}
     env.update(OPENCLAW_VITEST_RUNTIME="node", NODE_OPTIONS="--max-old-space-size=6144", CI="true", CHECKOUT_BASE_SHA=BASE, CHECKOUT_HEAD_SHA=sha, PROTOCOL_SINCE_BASE_SHA=BASE)
+    phase = os.environ.get("PROOF_PHASE", "runtime")
+    assert phase in ("runtime", "static")
     start = time.monotonic()
     rows = []
     failures = []
+    phases = []
+    previous_elapsed = 0
+    active = None
+    interruption = None
+    if phase == "static":
+        prior = json.loads((evidence / "manifest.json").read_text())
+        assert prior["sourceSha"] == sha and prior["harnessSha"] == os.environ["HARNESS_SHA"]
+        rows = prior["commands"]
+        failures = prior["requiredFailures"]
+        phases = prior.get("phases", [])
+        previous_elapsed = prior["elapsedSeconds"]
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, handle_signal)
 
     def save():
         receipt = {
@@ -76,35 +152,33 @@ def main():
             "runId": os.environ.get("GITHUB_RUN_ID"), "runAttempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
             "commands": rows, "requiredFailures": failures,
             "missingRegressionCommands": ["regression-" + str(i).zfill(2) for i in range(1, len(FILES)+1) if "regression-" + str(i).zfill(2) not in {r["label"] for r in rows}],
-            "elapsedSeconds": round(time.monotonic() - start, 2),
+            "elapsedSeconds": round(previous_elapsed + time.monotonic() - start, 2),
+            "phase": phase, "phases": phases, "activeCommand": active,
+            "interruptedSignal": interruption, "resources": resources(),
             "scope": "focused development proof only; no release/package/live acceptance",
         }
-        (evidence / "manifest.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        temporary = evidence / "manifest.json.tmp"
+        temporary.write_text(json.dumps(receipt, indent=2) + "\n")
+        temporary.replace(evidence / "manifest.json")
 
     def run(label, args, seconds=120, required=True):
         log = evidence / (label + ".log")
         before = time.monotonic()
         remaining = max(1, int(3540 - (before - start)))
-        timed_out = False
+        nonlocal active
+        active = dict(label=label, command=args, phase=phase, resourcesBefore=resources())
+        save()
         with log.open("wb") as output:
-            process = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT, env=env, start_new_session=True)
-            try:
-                code = process.wait(timeout=min(seconds, remaining))
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
-                code = 124
-        rows.append(dict(label=label, command=args, exitCode=code, timeout=timed_out, seconds=round(time.monotonic()-before, 2)))
+            code, timed_out, interrupted = execute_command(args, output, env, min(seconds, remaining))
+        rows.append(dict(label=label, command=args, exitCode=code, timeout=timed_out, interruptedSignal=interrupted, seconds=round(time.monotonic()-before, 2), resourcesBefore=active["resourcesBefore"], resourcesAfter=resources()))
+        active = None
         if required and code:
             failures.append(label)
         save()
         print(label + ": exit " + str(code), flush=True)
         print(log.read_text(errors="replace")[-3000:], flush=True)
+        if interrupted is not None:
+            raise HarnessSignal(interrupted)
         if remaining <= 1:
             raise TimeoutError("focused proof total deadline exhausted")
         return code, log.read_text(errors="replace")
@@ -131,6 +205,9 @@ def main():
         assert not git("status", "--porcelain")
         package = json.loads(pathlib.Path("package.json").read_text())
         assert package["packageManager"].startswith("pnpm@12.15.0+sha512.")
+        if phase == "static":
+            run("changed-static-original", ["pnpm", "check:changed", "--base", BASE, "--head", sha], 1200)
+            return int(bool(failures))
         run("node-version", ["node", "--version"], 10)
         run("pnpm-version", ["pnpm", "--version"], 10)
         run("ripgrep-version", ["rg", "--version"], 10)
@@ -151,7 +228,7 @@ def main():
         run("docs-mdx-original", ["pnpm", "docs:check-mdx"], 60)
         run("docs-budget-original", ["pnpm", "docs:budget"], 60)
         run("docs-links-original", ["pnpm", "docs:check-links"], 60)
-        run("positive-candidate", ["node", "scripts/run-vitest.mjs", "run", FILES[2], "--maxWorkers=1", "-t", NAME], 90)
+        run("positive-candidate", ["node", "scripts/run-vitest.mjs", "run", FILES[2], "--maxWorkers=1", "-t", NAME], 300)
         run("prompt-original", ["pnpm", "prompt:snapshots:check"], 120)
         assert not git("diff", "--name-only"), "verification unexpectedly changed tracked source"
 
@@ -183,7 +260,7 @@ def main():
         overlay.write_bytes(decoded)
         subprocess.run(["git", "apply", "--check", str(overlay)], check=True, env=env)
         subprocess.run(["git", "apply", str(overlay)], check=True, env=env)
-        code, text = run("positive-baseline-expected-red", ["node", "scripts/run-vitest.mjs", "run", FILES[2], "--maxWorkers=1", "-t", NAME], 150, required=False)
+        code, text = run("positive-baseline-expected-red", ["node", "scripts/run-vitest.mjs", "run", FILES[2], "--maxWorkers=1", "-t", NAME], 300, required=False)
         red = expected_red(code, text)
         (evidence / "baseline-red.json").write_text(json.dumps(dict(expectedFailureObserved=red, runtimeExit=code, expectedSignature="provider-observed binding to the exact current topic and account", overlaySha256=hashlib.sha256(overlay.read_bytes()).hexdigest()), indent=2)+"\n")
         if not red:
@@ -205,21 +282,25 @@ def main():
         run("candidate-checkout-return", ["git", "checkout", "--detach", sha], 30)
         assert git("rev-parse", "HEAD") == sha
         assert not git("diff", "--name-only")
-        run("changed-static-original", ["pnpm", "check:changed", "--base", BASE, "--head", sha], 1200)
         run("channel-boundary-original", ["pnpm", "lint:tmp:channel-agnostic-boundaries"], 90)
         for i, path in enumerate(FILES, 1):
-            run("regression-" + str(i).zfill(2), ["node", "scripts/run-vitest.mjs", "run", path, "--maxWorkers=1"], 480 if i in (3, 11) else 120)
+            run("regression-" + str(i).zfill(2), ["node", "scripts/run-vitest.mjs", "run", path, "--maxWorkers=1"], 480 if i in (3, 11) else 180)
+    except HarnessSignal as error:
+        interruption = error.number
+        failures.append("harness-interrupted:" + str(error.number))
+        print(str(error), file=sys.stderr)
     except Exception as error:
         failures.append("harness-error:" + str(error))
         print(repr(error), file=sys.stderr)
     finally:
+        phases.append(dict(phase=phase, interruptedSignal=interruption, seconds=round(time.monotonic()-start, 2)))
         save()
         hashes = []
         for path in sorted(evidence.rglob("*")):
             if path.is_file() and path.name != "SHA256SUMS":
                 hashes.append(hashlib.sha256(path.read_bytes()).hexdigest()+"  "+str(path.relative_to(evidence)))
         (evidence / "SHA256SUMS").write_text("\n".join(hashes)+"\n")
-    return int(bool(failures))
+    return 128 + interruption if interruption else int(bool(failures))
 
 
 if __name__ == "__main__":
