@@ -1,5 +1,5 @@
 name: CI
-run-name: issue239353 full-static ${{ inputs.dispatch_id }} ${{ inputs.source_sha }}
+run-name: issue239353 review-delta ${{ inputs.dispatch_id }} ${{ inputs.source_sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -86,7 +86,7 @@ jobs:
           cache-mode: 'off'
           dependency-cache: 'false'
           restore-test-caches: 'false'
-      - name: Full static only; accepted runtime not repeated
+      - name: Targeted external-review delta tests and types
         timeout-minutes: 94
         shell: bash
         run: |

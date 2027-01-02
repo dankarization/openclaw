@@ -92,15 +92,14 @@ def run(root):
     assert int((group / "memory.max").read_text()) == admission["chosenCapBytes"]
     assert int((group / "memory.swap.max").read_text()) == admission["chosenSwapBytes"]
     (root / "command-cgroup.txt").write_text(str(group))
-    commands = [
-        ("changed-static-original", 5400, ["pnpm", "check:changed", "--base", BASE, "--head", sha]),
-    ]
+    files = ['extensions/telegram/src/action-runtime.test.ts', 'extensions/telegram/src/message-topic-binding.ts', 'src/channels/plugins/message-action-dispatch.registry.test.ts', 'src/channels/plugins/message-action-dispatch.ts', 'src/cron/session-run.test.ts', 'src/cron/session-run.ts', 'src/gateway/server-methods/cron-add.ts', 'src/gateway/server-methods/cron-caller-scope.test.ts', 'src/gateway/server-methods/cron-caller-scope.ts']
+    commands = [('format-check', 120, ['pnpm', 'format:check', '--threads=1', 'extensions/telegram/src/action-runtime.test.ts', 'extensions/telegram/src/message-topic-binding.ts', 'src/channels/plugins/message-action-dispatch.registry.test.ts', 'src/channels/plugins/message-action-dispatch.ts', 'src/cron/session-run.test.ts', 'src/cron/session-run.ts', 'src/gateway/server-methods/cron-add.ts', 'src/gateway/server-methods/cron-caller-scope.test.ts', 'src/gateway/server-methods/cron-caller-scope.ts']), ('format-capture', 120, ['pnpm', 'format', '--threads=1', 'extensions/telegram/src/action-runtime.test.ts', 'extensions/telegram/src/message-topic-binding.ts', 'src/channels/plugins/message-action-dispatch.registry.test.ts', 'src/channels/plugins/message-action-dispatch.ts', 'src/cron/session-run.test.ts', 'src/cron/session-run.ts', 'src/gateway/server-methods/cron-add.ts', 'src/gateway/server-methods/cron-caller-scope.test.ts', 'src/gateway/server-methods/cron-caller-scope.ts']), ('review-suite-1', 480, ['node', 'scripts/run-vitest.mjs', 'run', 'src/channels/plugins/message-action-dispatch.registry.test.ts', '--maxWorkers=1']), ('review-suite-2', 480, ['node', 'scripts/run-vitest.mjs', 'run', 'src/gateway/server-methods/cron-caller-scope.test.ts', '--maxWorkers=1']), ('review-suite-3', 480, ['node', 'scripts/run-vitest.mjs', 'run', 'src/gateway/server-methods/cron.gateway-policy.integration.test.ts', '--maxWorkers=1']), ('review-suite-4', 480, ['node', 'scripts/run-vitest.mjs', 'run', 'src/cron/session-run.test.ts', '--maxWorkers=1']), ('review-suite-5', 480, ['node', 'scripts/run-vitest.mjs', 'run', 'extensions/telegram/src/action-runtime.test.ts', '--maxWorkers=1']), ('review-types-1', 480, ['node', 'scripts/run-tsgo.mjs', '-p', 'tsconfig.core.json']), ('review-types-2', 480, ['node', 'scripts/run-tsgo.mjs', '-p', 'test/tsconfig/tsconfig.core.test.plugin-sdk.json']), ('review-types-3', 480, ['node', 'scripts/run-tsgo.mjs', '-p', 'test/tsconfig/tsconfig.core.test.services-cron.json']), ('review-types-4', 480, ['node', 'scripts/run-tsgo.mjs', '-p', 'test/tsconfig/tsconfig.core.test.gateway-methods.json']), ('review-types-5', 480, ['node', 'scripts/run-tsgo.mjs', '-p', 'tsconfig.extensions.json']), ('review-types-6', 480, ['node', 'scripts/run-tsgo.mjs', '-p', 'test/tsconfig/tsconfig.extensions.test.json']), ('review-source-comments', 180, ['pnpm', 'check:source-comments', '--base', '1f3d3bfc46932da4df88dd0e756986fa7902c10e']), ('review-mock-exports', 180, ['pnpm', 'check:test-mock-exports', '--base', '1f3d3bfc46932da4df88dd0e756986fa7902c10e'])]
     receipt = dict(sourceSha=sha, harnessSha=os.environ["HARNESS_SHA"], featureBase=BASE,
         previousRuntimeSource="a8dafdf901acf7a2afb56b9432cde2a70cbbdcc9", previousRuntimeRun="53309281033",
         runId=os.environ["GITHUB_RUN_ID"], runAttempt=os.environ["GITHUB_RUN_ATTEMPT"],
         activeCommand=None, commands=[], requiredFailures=[],
         resourcesBefore=snapshot(group), executionEnv=admission["executionEnv"],
-        scope="Full static only. Exact-head registry/format remain accepted evidence run53317634506; no runtime repeat.")
+        scope="External review8307026990 delta qualification ONLY; full static/package/live for new head remain separate.")
     atomic(root / "manifest.json", receipt)
     for label, deadline, args in commands:
         receipt["activeCommand"] = dict(label=label, command=args, deadlineSeconds=deadline)
@@ -110,6 +109,10 @@ def run(root):
             code = subprocess.call(["timeout", "--signal=TERM", "--kill-after=15s", str(deadline), *args],
                 stdout=log, stderr=subprocess.STDOUT)
         code = code if code >= 0 else 128 - code
+        if label == "format-capture":
+            with (root / "format.patch").open("wb") as patch:
+                subprocess.run(["git", "diff", "--", *files], stdout=patch, check=True)
+            subprocess.run(["git", "restore", "--source=HEAD", "--", *files], check=True)
         receipt["commands"].append(dict(label=label, command=args, exitCode=code,
             seconds=round(time.monotonic()-start,2), resourcesAfter=snapshot(group)))
         receipt["activeCommand"] = None
