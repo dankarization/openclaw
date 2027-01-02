@@ -1,5 +1,5 @@
 name: CI
-run-name: issue239353 review-delta ${{ inputs.dispatch_id }} ${{ inputs.source_sha }}
+run-name: issue239353 fixture-recheck ${{ inputs.dispatch_id }} ${{ inputs.source_sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -20,7 +20,7 @@ jobs:
   focused:
     if: github.repository == 'dankarization/openclaw' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 70
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
       HARNESS_SHA: ${{ github.sha }}
@@ -86,8 +86,8 @@ jobs:
           cache-mode: 'off'
           dependency-cache: 'false'
           restore-test-caches: 'false'
-      - name: Targeted external-review delta tests and types
-        timeout-minutes: 94
+      - name: Actual fixture and type failure recheck, not broad CI
+        timeout-minutes: 42
         shell: bash
         run: |
           set -euo pipefail
@@ -97,7 +97,7 @@ jobs:
           set +e
           systemd-run --user --scope --quiet --expand-environment=no \
             --unit="$STATIC_UNIT" --property=MemoryMax="$cap" --property=MemorySwapMax="$swap" \
-            --property=RuntimeMaxSec=5520 -- \
+            --property=RuntimeMaxSec=2400 -- \
             python3 "$HARNESS_DIR/static-proof.py" run
           code=$?
           printf '%s\n' "$code" > "$EVIDENCE_DIR/static-scope.exit"
